@@ -219,3 +219,28 @@ def test_background_detector_reuses_science_rcr_alignment():
     subtracted = science.get_data(bkg=background, **options)
     np.testing.assert_array_equal(subtracted.rcr, direct.rcr)
     np.testing.assert_array_equal(subtracted.rcr, np.r_[[0] * 4, [1] * 10, [0] * 6])
+
+
+
+def test_spectrum_detector_ids_follow_count_order(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+
+    def capture(product, detectors, pixels, data, *args, **kwargs):
+        return detectors, data[0]
+
+    monkeypatch.setitem(
+        sys.modules, "stixpy.product.sources._spectrum", SimpleNamespace(_get_sunkit_spex_spectrum=capture)
+    )
+    counts = np.ones((1, 32, 12, 4))
+    counts[:, 2] *= 3
+    product = _make_product(CompressedPixelData, counts, triggers=0)
+    detectors, selected = product.get_data(
+        detector_indices=[2, 0],
+        pixel_indices=[0],
+        sunkit_spex_spectrum=True,
+        sunkit_spex_detector_sum=False,
+        **NO_ELUT,
+    )
+    np.testing.assert_array_equal(detectors, [2, 0])
+    assert_allclose(selected[0, :, 0, 0], [3, 1] * u.ct)

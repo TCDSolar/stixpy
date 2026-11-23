@@ -84,15 +84,8 @@ def test_rcr_shift_jump_below_threshold_is_ignored():
     signal = insert_and_remove()
     signal[5:15] = HIGH - RCR_JUMP_THRESHOLD
     rcr = rcr_change(6, n=20)
-    # No jump, so every bin takes the last state (see the next test).
-    assert_array_equal(_rcr_shift(rcr, signal), np.ones(20))
-
-
-def test_rcr_shift_no_jump_takes_last_state():
-    # IDL: where() gives -1, jumps = [0, -1], no jump is kept, jumps_use = jumps[-1] = -1
-    # and every change moves to -1, clipped to 0.
-    rcr = np.r_[[0] * 3, [1] * 3, [2] * 4]
-    assert_array_equal(_rcr_shift(rcr, np.zeros(10)), np.full(10, 2))
+    with pytest.warns(UserWarning, match="no usable count jump"):
+        assert_array_equal(_rcr_shift(rcr, signal), rcr)
 
 
 def test_rcr_shift_wrap_around_adds_jump_at_last_bin():
@@ -143,3 +136,10 @@ def test_handle_nested_pairs():
 
     with pytest.raises(ValueError, match="RCR state change detected"):
         _handle_nested_pairs([[0, 1], [1, 2]], rcr)
+
+
+@pytest.mark.parametrize("signal", [np.zeros(10), np.array([0, HIGH])])
+def test_rcr_shift_no_usable_jump_keeps_reported_states(signal):
+    rcr = rcr_change(1, n=len(signal))
+    with pytest.warns(UserWarning, match="no usable count jump"):
+        assert_array_equal(_rcr_shift(rcr, signal), rcr)

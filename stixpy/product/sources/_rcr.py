@@ -58,9 +58,7 @@ def _rcr_shift(rcr, signal):
        away, so from each group of close jumps the last one is kept.
     4. Each reported change is moved to the closest kept jump (``value_closest``).
 
-    IDL behaviour is kept where no jump or no kept jump is found: ``where``
-    returns -1, a scalar -1 subscript takes the last element, and a -1 in a
-    subscript array is clipped to 0.
+    If no usable count jump is found, keep the reported states and warn.
 
     The fixed threshold is applied to raw counts, without dividing by each bin's
     integration time or correcting for livetime. This matches STIX-GSW, but a
@@ -98,10 +96,6 @@ def _rcr_shift(rcr, signal):
       and last bins differ by more than the threshold, which is usual when the
       attenuator is inserted and stays in. A reported change near the end of
       the data can be pulled onto this last bin.
-    * If there is no jump at all, ``where`` returns -1, ``jumps`` is ``[0, -1]``,
-      no jump is kept, and the scalar -1 subscript takes ``-1``. Every change
-      is then moved to -1, clipped to 0, so every bin takes the last reported
-      state.
     * Reported changes that move to the same jump collapse into one, and the
       bins after it take the last of their states.
     """
@@ -112,7 +106,7 @@ def _rcr_shift(rcr, signal):
     index = np.concatenate(([0], np.flatnonzero(rcr_arr[1:] != rcr_arr[:-1]) + 1))
     state = rcr_arr[index]
 
-    if np.max(rcr_arr) > 0:
+    if np.max(rcr_arr) > 0 and index.size > 1:
         signal = np.asarray(signal, dtype=np.float64)
 
         # jumps = where(abs(x - shift(x, -1)) gt 1e4)   (-1 if none)
@@ -123,6 +117,12 @@ def _rcr_shift(rcr, signal):
         jumps = np.concatenate(([0], jumps))
         # idx_jumps = where(abs(jumps - shift(jumps, -1)) gt 2)   (-1 if none)
         idx_jumps = np.flatnonzero(np.abs(jumps - np.roll(jumps, -1)) > 2)
+        if not idx_jumps.size or np.any(jumps < 0):
+            warnings.warn(
+                "RCR alignment: no usable count jump found; keeping the reported RCR states.",
+                stacklevel=3,
+            )
+            return rcr_arr.copy()
         # jumps_use = [jumps[idx_jumps]]   (scalar -1 subscript = last element)
         jumps_use = jumps[idx_jumps] if idx_jumps.size else jumps[-1:]
         # index = jumps_use[value_closest(jumps_use, index)]

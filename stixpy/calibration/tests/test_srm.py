@@ -124,3 +124,10 @@ def test_get_srm_bad_rcr():
 def test_get_srm_rejects_angle_pair(detector):
     with pytest.raises(TypeError, match="SkyCoord"):
         get_srm(COARSE_EDGES, detector, 0, 0, flare_location=[0, 0] * u.arcsec)
+
+
+@pytest.mark.parametrize("rcr", range(1, len(RCR_AREA)))
+def test_get_srm_background_detector_has_no_attenuator(rcr):
+    retracted = get_srm(COARSE_EDGES, 9, [2, 5], 0)
+    inserted = get_srm(COARSE_EDGES, 9, [2, 5], rcr)
+    assert_allclose(inserted.srm, retracted.srm, rtol=0, atol=0)

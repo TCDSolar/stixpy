@@ -127,7 +127,7 @@ def get_srm(
         0-indexed pixels the response is for.
     rcr : int
         Rate control regime (RCR) state, 0-7. Sets whether the attenuator is in
-        and the fraction of the pixel area that is active (see
+        for imaging detectors and the fraction of the pixel area that is active (see
         ``stixpy.config.instrument.RCR_AREA``).
     flare_location : `~astropy.coordinates.SkyCoord`, optional
         Flare position, passed to `~stixpy.calibration.grid.get_grid_transmission`.
@@ -176,7 +176,7 @@ def get_srm(
     drm = _group_count_channels(drm_full, ct_full, e_edges)
 
     ph_mids = (ph_edges[:-1] + ph_edges[1:]) / 2 * u.keV
-    transmission = Transmission().get_transmission(energies=ph_mids, attenuator=rcr > 0)
+    transmission = Transmission().get_transmission(energies=ph_mids, attenuator=rcr > 0 and not bkg_only)
     attenuation = np.mean([np.asarray(transmission[f"det-{det}"]) for det in detectors], axis=0)
 
     if bkg_only:

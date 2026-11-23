@@ -381,3 +381,17 @@ def test_plot_spectrogram_all_energies(cpd_partial):
     im = cpd_partial.plot_spectrogram()
     # every energy bin get_data returns is plotted
     assert im.get_array().shape == (4, 3)
+
+
+@pytest.mark.parametrize("detector", [8, 9])
+def test_rcr_alignment_uses_imaging_detectors(detector):
+    counts = np.ones((20, 32, 12, 3))
+    counts[:5, 0] = 1e5
+    counts[15:, 0] = 1e5
+    # An unrelated jump in CFL/BKG must not determine attenuator timing.
+    counts[10:, detector] = 1e6
+    product = _make_product(CompressedPixelData, counts, np.ones((20, 32), dtype=int), np.ones((20, 12), dtype=int))
+    product.data["rcr"] = np.r_[[0] * 5, [1] * 10, [0] * 5]
+    selected = product.get_data(vtype="c", detector_indices=[detector], **UNCORRECTED)
+    np.testing.assert_array_equal(selected.rcr, np.r_[[0] * 4, [1] * 10, [0] * 6])
+    assert selected.counts.shape[1] == 1

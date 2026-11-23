@@ -640,6 +640,8 @@ def _data_select(
             counts, counts_var, livefrac = _apply_livetime(counts, counts_var, livefrac, groups)
             counts = np.nansum(counts, axis=2, keepdims=True)
 
+        alignment_counts = counts_rcr
+
         # ---- detector selection / summing -----------------------------------
         selected = (
             np.concatenate([np.arange(dl, dh + 1) for dl, dh in detector_indices])
@@ -703,7 +705,16 @@ def _data_select(
             n_det_rcr = n_detectors
         else:
             n_det_rcr = np.count_nonzero(np.nansum(np.abs(counts_rcr), axis=(0, 2, 3)))
-    rcr = _rcr_shift(rcr, _rcr_signal(counts_rcr, n_det_rcr))
+    if product.data["counts"].ndim == 4:
+        # CFL and BKG are outside the attenuator path. Use imaging detectors
+        # before the requested detector selection is applied.
+        alignment_counts = counts_rcr if detector_indices is None else alignment_counts
+        imaging = np.setdiff1d(np.arange(32), [8, 9])
+        alignment_counts = alignment_counts[:, imaging]
+        n_det_rcr = np.count_nonzero(np.nansum(np.abs(alignment_counts), axis=(0, 2, 3)))
+    else:
+        alignment_counts = counts_rcr
+    rcr = _rcr_shift(rcr, _rcr_signal(alignment_counts, n_det_rcr))
     if time_indices is not None:
         if np.asarray(time_indices).ndim == 1:
             _rcr_warning(list(time_indices), rcr)

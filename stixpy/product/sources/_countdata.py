@@ -19,7 +19,6 @@ from stixpy.product.sources._selection import (
     ENERGY,
     PIXEL,
     TIME,
-    _flat_indices,
     _kept_energy_bins,
     _on_indices,
 )

@@ -2,3 +2,4 @@ Add livetime and energy look-up table (ELUT) corrections to `~stixpy.product.sou
 
 Spectrogram livetime now uses fractional per-counter trigger counts by default. Pass ``ssw_compatible=True`` to `~stixpy.product.sources.science.ScienceData.get_data` to reproduce the SSW trigger truncation and use analytic uncertainty propagation.
 RCR alignment for pixel data now uses imaging detectors, excluding CFL and BKG, even when the returned data selects those detectors.
+Calling `~stixpy.product.sources.science.ScienceData.align_rcr` now stores states for subsequent selections, accepts explicitly aligned states, and recalculates from the counts when called without them.

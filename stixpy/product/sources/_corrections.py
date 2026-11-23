@@ -714,7 +714,8 @@ def _data_select(
         n_det_rcr = np.count_nonzero(np.nansum(np.abs(alignment_counts), axis=(0, 2, 3)))
     else:
         alignment_counts = counts_rcr
-    rcr = _rcr_shift(rcr, _rcr_signal(alignment_counts, n_det_rcr))
+    aligned = getattr(product, "_rcr_shifted", None)
+    rcr = np.asarray(aligned) if aligned is not None else _rcr_shift(rcr, _rcr_signal(alignment_counts, n_det_rcr))
     if time_indices is not None:
         if np.asarray(time_indices).ndim == 1:
             _rcr_warning(list(time_indices), rcr)

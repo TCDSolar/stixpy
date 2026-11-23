@@ -395,3 +395,31 @@ def test_rcr_alignment_uses_imaging_detectors(detector):
     selected = product.get_data(vtype="c", detector_indices=[detector], **UNCORRECTED)
     np.testing.assert_array_equal(selected.rcr, np.r_[[0] * 4, [1] * 10, [0] * 6])
     assert selected.counts.shape[1] == 1
+
+
+def test_align_rcr_reuses_states_and_recalculates():
+    counts = np.ones((20, 32, 12, 3))
+    counts[:5, 0] = 1e5
+    counts[15:, 0] = 1e5
+    product = _make_product(CompressedPixelData, counts, np.ones((20, 32), dtype=int), np.ones((20, 12), dtype=int))
+    product.data["rcr"] = np.r_[[0] * 5, [1] * 10, [0] * 5]
+    supplied = np.r_[[0] * 6, [1] * 8, [0] * 6]
+    product.align_rcr(rcr=supplied)
+    supplied[:] = 7  # The stored states must not alias the caller's input.
+    with pytest.warns(UserWarning, match="RCR state change"):
+        selected = product.get_data(
+            vtype="c", detector_indices="bkg", pixel_indices=[2, 5], time_indices=[5, 6], **UNCORRECTED
+        )
+    np.testing.assert_array_equal(selected.rcr, [0, 1])
+    np.testing.assert_array_equal(product.align_rcr(**UNCORRECTED), np.r_[[0] * 4, [1] * 10, [0] * 6])
+
+
+@pytest.mark.parametrize("states", [[0], [[0, 1]], [0.0, 1.0], [0, 8], [0, -1]])
+def test_align_rcr_rejects_invalid_states(states):
+    product = _make_product(
+        CompressedPixelData, np.ones((2, 32, 12, 3)), np.ones((2, 32), dtype=int), np.ones((2, 12), dtype=int)
+    )
+    product.align_rcr(rcr=[0, 1])
+    with pytest.raises(ValueError, match="one integer state"):
+        product.align_rcr(rcr=states)
+    np.testing.assert_array_equal(product.rcr_shifted, [0, 1])

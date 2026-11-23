@@ -681,15 +681,20 @@ class ScienceData(L1Product):
         """
         return getattr(self, "_rcr_settings", None)
 
-    def align_rcr(self, *, detector_indices=None, pixel_indices=None, livetime_correction=True, elut_correction=True):
+    def align_rcr(
+        self, *, rcr=None, detector_indices="top24", pixel_indices=None, livetime_correction=True, elut_correction=True
+    ):
         """
         Align the RCR state changes to the jumps in the counts as STIX-GSW does, for
-        these settings, and keep the result as `rcr_shifted`.
+        these settings, and reuse the result in subsequent `get_data` selections.
 
         Parameters
         ----------
+        rcr : array_like, optional
+            Explicitly aligned integer states from 0 to 7, one per original time bin.
+            If omitted, calculate a fresh alignment from the counts.
         detector_indices, pixel_indices, livetime_correction, elut_correction
-            As in `get_data`. Use the same values as for the data you work with.
+            As in `get_data`. The default detector selection is `"top24"`.
 
         Returns
         -------
@@ -702,7 +707,24 @@ class ScienceData(L1Product):
             "livetime_correction": livetime_correction,
             "elut_correction": elut_correction,
         }
-        self._rcr_shifted = np.asarray(self.get_data(vtype="c", **settings).rcr)
+        if rcr is not None:
+            aligned = np.asarray(rcr)
+            if (
+                aligned.shape != (len(self.times),)
+                or not np.issubdtype(aligned.dtype, np.integer)
+                or np.any((aligned < 0) | (aligned > 7))
+            ):
+                raise ValueError("rcr must contain one integer state from 0 to 7 per original time bin.")
+            aligned = aligned.copy()
+            settings = {"rcr": "user supplied"}
+        else:
+            previous = getattr(self, "_rcr_shifted", None)
+            self._rcr_shifted = None
+            try:
+                aligned = np.asarray(self.get_data(vtype="c", **settings).rcr)
+            finally:
+                self._rcr_shifted = previous
+        self._rcr_shifted = aligned
         self._rcr_settings = settings
         return self._rcr_shifted
 

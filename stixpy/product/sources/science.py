@@ -684,7 +684,14 @@ class ScienceData(L1Product):
         return getattr(self, "_rcr_settings", None)
 
     def align_rcr(
-        self, *, rcr=None, detector_indices="top24", pixel_indices=None, livetime_correction=True, elut_correction=True, bkg=None
+        self,
+        *,
+        rcr=None,
+        detector_indices="top24",
+        pixel_indices=None,
+        livetime_correction=True,
+        elut_correction=True,
+        bkg=None,
     ):
         """
         Align the RCR state changes to the jumps in the counts as STIX-GSW does, for

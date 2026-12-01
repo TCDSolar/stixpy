@@ -221,7 +221,6 @@ def test_background_detector_reuses_science_rcr_alignment():
     np.testing.assert_array_equal(subtracted.rcr, np.r_[[0] * 4, [1] * 10, [0] * 6])
 
 
-
 def test_spectrum_detector_ids_follow_count_order(monkeypatch):
     import sys
     from types import SimpleNamespace

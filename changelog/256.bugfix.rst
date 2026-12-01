@@ -1,0 +1,1 @@
+The spectral response for the background detector now excludes attenuator transmission in every RCR state, as the detector lies outside the attenuator path.

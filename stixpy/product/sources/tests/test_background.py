@@ -205,3 +205,17 @@ def test_background_negative_residuals_survive_time_sum():
     assert_allclose(bins.counts[:, 0, 0, 0], [-3, 3] * u.ct)
     summed = science.get_data(time_indices=[[0, 1]], **options)
     assert_allclose(summed.counts, 0 * u.ct, atol=1e-12 * u.ct)
+
+
+def test_background_detector_reuses_science_rcr_alignment():
+    counts = np.ones((20, 32, 12, 4))
+    counts[:5, 0] = 1e5
+    counts[15:, 0] = 1e5
+    science = _make_product(CompressedPixelData, counts)
+    science.data["rcr"] = np.r_[[0] * 5, [1] * 10, [0] * 5]
+    background = _make_product(CompressedPixelData, np.ones((1, 32, 12, 4)), timedel=100)
+    options = dict(vtype="c", detector_indices=[9], pixel_indices=[2, 5], **NO_ELUT)
+    direct = science.get_data(**options)
+    subtracted = science.get_data(bkg=background, **options)
+    np.testing.assert_array_equal(subtracted.rcr, direct.rcr)
+    np.testing.assert_array_equal(subtracted.rcr, np.r_[[0] * 4, [1] * 10, [0] * 6])

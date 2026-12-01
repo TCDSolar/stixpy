@@ -918,6 +918,18 @@ class ScienceData(L1Product):
             elut_cor_fac = None
 
         if bkg is not None:
+            rcr_aligned = getattr(self, "_rcr_shifted", None)
+            if rcr_aligned is None:
+                # The background path masks unselected detectors. Align from the
+                # science counts while the imaging detectors are still available.
+                rcr_aligned = self.get_data(
+                    vtype="c",
+                    detector_indices=detector_indices,
+                    pixel_indices=pixel_indices,
+                    livetime_correction=livetime_correction,
+                    elut_correction=elut_correction,
+                    ssw_compatible=ssw_compatible,
+                ).rcr
             energy_indices_bkg = _energies_bkg_sub(self, bkg)
 
             pixel_indices_bkg, detector_indices_bkg = _bkg_indices_check(self, bkg)
@@ -996,6 +1008,7 @@ class ScienceData(L1Product):
                 n_detectors=n_det_spectrogram,
                 ssw_compatible=ssw_compatible,
                 bkg=True,
+                rcr_aligned=rcr_aligned,
             )
 
         counts, counts_err, t_norm, e_norm, livefrac, livefrac_error, elut_cor_fac, times, energies, rcr = sci_data

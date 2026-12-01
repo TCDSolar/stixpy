@@ -410,6 +410,7 @@ def _data_select(
     bkg=False,
     *,
     ssw_compatible=False,
+    rcr_aligned=None,
 ):
     """
     Apply the requested detector, pixel, energy and time selection to the data.
@@ -472,6 +473,8 @@ def _data_select(
         ELUT correction factor from `_elut_correction_sort`.
     sum_all_times : bool
         If True, the resulting time bins are summed into one.
+    rcr_aligned : numpy.ndarray, optional
+        RCR states aligned from the science data before background subtraction.
     n_detectors : int, optional
         Number of detectors summed on board, for spectrogram products. Used to
         scale the RCR jump signal.
@@ -771,7 +774,7 @@ def _data_select(
         n_det_rcr = np.count_nonzero(np.nansum(np.abs(alignment_counts), axis=(0, 2, 3)))
     else:
         alignment_counts = counts_rcr
-    aligned = getattr(product, "_rcr_shifted", None)
+    aligned = getattr(product, "_rcr_shifted", None) if rcr_aligned is None else rcr_aligned
     rcr = np.asarray(aligned) if aligned is not None else _rcr_shift(rcr, _rcr_signal(alignment_counts, n_det_rcr))
     if time_indices is not None:
         if np.asarray(time_indices).ndim == 1:

@@ -1,3 +1,1 @@
 ``ScienceData.get_data()`` now returns selected, corrected data for use in a separate spectroscopy workflow. Use `~stixpy.product.sources.science.subtract_background` to subtract a background product and `~stixpy.spectroscopy.to_spectrum` to convert the selected data into sunkit-spex spectra.
-Uncertainty propagation now defaults to the correlated model. Setting ``ssw_compatible=True`` automatically selects the ``"ssw"`` model matching STIX-GSW v0.6.2. The previous ``"legacy"`` error model has been removed.
-Time aggregation now uses the summed observing durations in both error models, excluding gaps. SSW-compatible spectrogram background subtraction reproduces STIX-GSW v0.6.2 zero uncertainty for exactly zero residuals in individual bins before aggregating them.

@@ -13,7 +13,6 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-import hissw
 import numpy as np
 
 from astropy.io import fits
@@ -22,13 +21,16 @@ from sunpy.data import cache
 
 from stixpy.product import Product
 from stixpy.product.sources._selection import _kept_energy_bins, _time_indices_format
-from stixpy.product.sources.tests import test_science_sunkit_spex_1dspec as pixel
-from stixpy.product.sources.tests import test_science_sunkit_spex_1dspec_spec as spectrogram
 
 DATA = Path(__file__).resolve().parent / "data"
 
 
 def regenerate():
+    import hissw
+
+    from stixpy.product.sources.tests import test_science_sunkit_spex_1dspec as pixel
+    from stixpy.product.sources.tests import test_science_sunkit_spex_1dspec_spec as spectrogram
+
     repo = os.environ["STIX_GSW_REPO"]
     revision = subprocess.check_output(["git", "-C", repo, "rev-parse", "v0.6.2^{commit}"], text=True).strip()
     with tempfile.TemporaryDirectory(prefix="stix-v062-") as directory:

@@ -278,48 +278,47 @@ ax.set_ylabel(f"Count rate [{s_rate.unit}]")
 ax.legend()
 
 #############################################################################
-# Compare the default uncertainty propagation with STIX-GSW compatibility
+# Compare correlated uncertainty propagation with STIX-GSW v0.6.2 compatibility
 # using the same detector selection, time bins and background. Disable ELUT
-# in both runs to isolate the effect of the compatibility option. The count
-# totals agree for this pixel data selection. SSW mode combines the errors
-# from individual time bins in quadrature, while the default treats the
-# background as one shared measurement across the interval.
+# in both runs. The SSW path uses error_model="ssw"; the Python path uses
+# error_model="correlated" to retain shared livetime and background uncertainties.
 
 comparison = {}
-for ssw_compatible in (False, True):
+for error_model, ssw_compatible in (("correlated", False), ("ssw", True)):
     selected = cpd_sci.get_data(
         vtype="c",
         time_indices=[time_range],
         detector_indices="top24",
         sum_detectors=True,
         elut_correction=False,
+        error_model=error_model,
         ssw_compatible=ssw_compatible,
     )
-    comparison[ssw_compatible] = subtract_background(selected, cpd_bkg)
+    comparison[error_model] = subtract_background(selected, cpd_bkg)
 
-default = comparison[False]
-ssw = comparison[True]
-edges = np.r_[default.energies["e_low"].to_value(u.keV), default.energies["e_high"][-1].to_value(u.keV)]
+correlated = comparison["correlated"]
+ssw = comparison["ssw"]
+edges = np.r_[correlated.energies["e_low"].to_value(u.keV), correlated.energies["e_high"][-1].to_value(u.keV)]
 fig, axes = plt.subplots(2, 2, sharex=True, figsize=(10, 6), layout="constrained")
 for (ax_values, ax_difference), field, ylabel in zip(
     axes, ("counts", "counts_err"), ("Counts [ct]", "Count uncertainty [ct]"), strict=True
 ):
-    default_values = getattr(default, field)[0, 0, 0].to_value(u.ct)
+    correlated_values = getattr(correlated, field)[0, 0, 0].to_value(u.ct)
     ssw_values = getattr(ssw, field)[0, 0, 0].to_value(u.ct)
-    ax_values.stairs(default_values, edges, baseline=None, label="Default")
+    ax_values.stairs(correlated_values, edges, baseline=None, label="Python correlated")
     ax_values.stairs(ssw_values, edges, baseline=None, linestyle="--", label="SSW compatible")
     ax_values.set_ylabel(ylabel)
 
     # Omit percentages where the SSW reference is zero.
     fractional_difference = np.divide(
-        ssw_values - default_values,
+        ssw_values - correlated_values,
         ssw_values,
         out=np.full_like(ssw_values, np.nan),
         where=ssw_values != 0,
     )
     ax_difference.stairs(100 * fractional_difference, edges, baseline=None)
     ax_difference.axhline(0, color="0.5", linestyle=":")
-    ax_difference.set_ylabel("(SSW − default) / SSW [%]")
+    ax_difference.set_ylabel("(SSW − correlated) / SSW [%]")
     ax_values.set_xscale("log")
 
 axes[0, 0].set_title("Background-subtracted spectrum")

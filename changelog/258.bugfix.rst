@@ -1,0 +1,1 @@
+Background-subtracted data now reuse the RCR alignment calculated from the science counts before subtraction. This preserves the imaging-detector signal for background-detector selections and prevents spurious warnings about missing count jumps.

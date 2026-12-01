@@ -974,13 +974,6 @@ class ScienceData(L1Product):
             else None
         )
 
-        rcr_aligned = getattr(self, "_rcr_shifted", None)
-        if bkg is not None and rcr_aligned is None:
-            rcr_aligned = self.get_data(
-                vtype="c", detector_indices=detector_indices, pixel_indices=pixel_indices,
-                livetime_correction=livetime_correction, elut_correction=elut_correction,
-                ssw_compatible=ssw_compatible, error_model=error_model,
-            ).rcr
         data = _load(self, error_model)
         if bkg is not None:
             _bkg_check(self, bkg, checked_detectors, checked_pixels, livetime_correction)
@@ -992,6 +985,18 @@ class ScienceData(L1Product):
                         f"Science and background ELUT files differ: {science_elut!r} and {background_elut!r}. "
                         "Use a matching background or set elut_correction=False."
                     )
+
+        rcr_aligned = getattr(self, "_rcr_shifted", None)
+        if bkg is not None and rcr_aligned is None:
+            rcr_aligned = self.get_data(
+                vtype="c",
+                detector_indices=detector_indices,
+                pixel_indices=pixel_indices,
+                livetime_correction=livetime_correction,
+                elut_correction=elut_correction,
+                ssw_compatible=ssw_compatible,
+                error_model=error_model,
+            ).rcr
 
         if elut_correction:
             data = _apply_elut(data, _elut_factor(self, checked_detectors, checked_pixels, sunkit_spex_detector_sum))

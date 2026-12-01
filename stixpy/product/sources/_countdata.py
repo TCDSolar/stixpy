@@ -151,6 +151,9 @@ class _CountData:
     background_exposure_rss: u.Quantity | None = None
     """Quadrature sum of original live exposures for SSW background errors."""
 
+    ssw_spectrogram_bins: tuple[np.ndarray, ...] | None = None
+    """Original counts, exposure, variance and relative livetime error for each output time bin."""
+
     adc_livetime_err: u.Quantity | None = None
     """Livetime contributions per ADC, retained across detector reductions."""
 
@@ -192,6 +195,12 @@ class _CountData:
         changes = {name: values[where] for name, values in self._arrays().items() if self._applies(name, values, axis)}
         if self.adc_livetime_err is not None:
             changes["adc_livetime_err"] = self.adc_livetime_err[where]
+        if self.ssw_spectrogram_bins is not None:
+            if axis == TIME:
+                positions = np.arange(len(self.ssw_spectrogram_bins))[index]
+                changes["ssw_spectrogram_bins"] = tuple(self.ssw_spectrogram_bins[i] for i in positions)
+            else:
+                changes["ssw_spectrogram_bins"] = tuple(bins[where] for bins in self.ssw_spectrogram_bins)
         if axis == TIME:
             changes.update(times=self.times[index], durations=self.durations[index], rcr=np.asarray(self.rcr)[index])
         elif axis == DETECTOR:
@@ -218,9 +227,8 @@ class _CountData:
         Combine each inclusive [start, end] range of `axis` into one bin.
 
         The array fields are reduced as `_REDUCTIONS` sets out. A time range is centred between the start of its
-        first bin and the end of its last, and takes the RCR state of its first bin. Its duration is that span with
-        the "ssw" error model, and the sum of the durations of its bins, which leaves out any gaps between them,
-        with "correlated".
+        first bin and the end of its last, and takes the RCR state of its first bin. Its duration is the sum of
+        the durations of its bins, leaving out gaps, in both error models.
         An energy range runs from the lower edge of its first bin to the upper edge of its last, and the energy table
         is rebuilt with only ``e_low`` and ``e_high``. A detector or pixel range holds every detector or pixel of the
         bins in it.
@@ -260,15 +268,16 @@ class _CountData:
                 changes["livefrac_err"] = np.sqrt(np.sum(contributions**2, axis=-1))
 
         if axis == TIME:
+            if self.ssw_spectrogram_bins is not None:
+                changes["ssw_spectrogram_bins"] = tuple(
+                    np.concatenate(self.ssw_spectrogram_bins[start : end + 1], axis=0) for start, end in ranges
+                )
             times, durations = [], []
             for start, end in ranges:
                 bin_start = self.times[start] - self.durations[start] * 0.5
                 span = self.times[end] + self.durations[end] * 0.5 - bin_start
                 times.append(bin_start + span * 0.5)
-                if self.error_model == "ssw":
-                    durations.append(span.to(u.s))
-                else:
-                    durations.append(np.sum(self.durations[start : end + 1]).to(u.s))
+                durations.append(np.sum(self.durations[start : end + 1]).to(u.s))
             rcr = np.asarray(self.rcr)
             changes.update(
                 times=Time(times), durations=np.hstack(durations), rcr=np.array([rcr[start] for start, _ in ranges])

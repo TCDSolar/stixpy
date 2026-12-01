@@ -310,3 +310,43 @@ def test_ssw_spectrogram_zero_science_counts_keep_livetime_error():
     expected_variance = 384 * livefrac**2 + (384 * livefrac * relative) ** 2
     assert_allclose(result.counts.to_value(u.ct), -384 * livefrac)
     assert_allclose(result.counts_err.to_value(u.ct) ** 2, expected_variance)
+
+
+@pytest.mark.parametrize("ssw_compatible", [False, True])
+def test_gapped_time_aggregation_exposure_is_consistent(ssw_compatible):
+    science = _make_product(CompressedPixelData, np.ones((3, 32, 12, 1)), triggers=0)
+    science.data["time"] = science.data["time"][0] + [0, 2, 4] * u.s
+    options = dict(vtype="cr", detector_indices=[0], pixel_indices=[0], ssw_compatible=ssw_compatible, **NO_ELUT)
+    direct = science.get_data(time_indices=[[0, 2]], **options)
+    all_times = science.get_data(sum_all_times=True, **options)
+    nested = science.get_data(time_indices=[[0, 0], [1, 2]], sum_all_times=True, **options)
+    for result in (direct, all_times, nested):
+        assert_allclose(result.t_norm.to_value(u.s), 3)
+        assert_allclose(result.counts.to_value(u.ct / u.s), 1)
+        assert_allclose(result.counts_err, direct.counts_err)
+
+
+@pytest.mark.parametrize("vtype", ["c", "cr", "dcr"])
+@pytest.mark.parametrize("ssw_compatible", [False, True])
+def test_zero_residual_rule_precedes_time_aggregation(vtype, ssw_compatible):
+    science = _make_product(Spectrogram, np.array([[384.0], [383.0], [385.0]]), triggers=0)
+    background = _make_product(CompressedPixelData, np.ones((1, 32, 12, 1)), triggers=0)
+    options = dict(vtype=vtype, ssw_compatible=ssw_compatible, **NO_ELUT)
+    per_bin = subtract_background(science.get_data(**options), background)
+    if ssw_compatible:
+        assert_allclose(per_bin.counts_err[0].value, 0)
+    else:
+        assert np.all(per_bin.counts_err[0].value > 0)
+
+    combined = subtract_background(science.get_data(time_indices=[[0, 2]], **options), background)
+    nested = subtract_background(
+        science.get_data(time_indices=[[0, 0], [1, 2]], sum_all_times=True, **options), background
+    )
+    assert_allclose(combined.counts.value, 0)
+    assert np.all(combined.counts_err.value > 0)
+    assert_allclose(combined.counts_err, nested.counts_err)
+    if ssw_compatible:
+        normalisation = 1 if vtype == "c" else 3
+        assert_allclose(
+            combined.counts_err.value**2 * normalisation**2, (per_bin.counts_err.value**2).sum(axis=0, keepdims=True)
+        )

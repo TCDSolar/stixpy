@@ -197,6 +197,9 @@ class SelectedData(NamedTuple):
     ssw_spectrogram_variance: np.ndarray | None = None
     """Coefficients of the extra SSW spectrogram livetime variance in count space."""
 
+    ssw_spectrogram_bins: tuple[np.ndarray, ...] | None = None
+    """Original spectrogram bins retained to apply SSW's zero-residual rule before time aggregation."""
+
     background_exposure_rss: u.Quantity | None = None
     """Effective exposure for SSW-style background error propagation across time."""
 
@@ -250,6 +253,7 @@ class SelectedData(NamedTuple):
             background_exposure_rss=data.background_exposure_rss,
             counts_err=counts_err,
             ssw_spectrogram_variance=data.ssw_spectrogram_variance,
+            ssw_spectrogram_bins=data.ssw_spectrogram_bins,
             t_norm=t_norm,
             e_norm=e_norm,
             livefrac=livefrac,
@@ -897,7 +901,7 @@ class ScienceData(L1Product):
 
         With ``error_model='ssw'`` the livetime uncertainty is added to
         ``counts_err`` before the detectors and time bins are combined, and then
-        summed in quadrature like the statistical uncertainty, matching the v0.6.2 SSW convention. Time ranges take their span as their duration, and
+        summed in quadrature like the statistical uncertainty, matching the v0.6.2 SSW convention. Time ranges use the sum of their bin durations, and
         the ``livefrac_error`` returned is combined as an RMS over detectors.
 
         With ``error_model='correlated'`` the livetime uncertainty is kept apart
@@ -969,7 +973,20 @@ class ScienceData(L1Product):
                 relative = unit_error.to_value(u.ct) * data.livefrac
                 slope = exposure.to_value(u.s) * relative
                 coefficients = np.stack((extra**2, extra * slope, slope**2), axis=-1)
-                data = replace(data, ssw_spectrogram_variance=coefficients)
+                original = np.stack(
+                    (
+                        counts,
+                        np.broadcast_to(exposure.to_value(u.s), counts.shape),
+                        data.counts_err.to_value(u.ct) ** 2,
+                        np.broadcast_to(relative, counts.shape),
+                    ),
+                    axis=-1,
+                )
+                data = replace(
+                    data,
+                    ssw_spectrogram_variance=coefficients,
+                    ssw_spectrogram_bins=tuple(original[i : i + 1] for i in range(len(original))),
+                )
         data = _select_times(data, time_indices, sum_all_times)
         selection = replace(selection, detectors=data.detectors, pixels=data.pixels.any(axis=0))
         selected = SelectedData.from_count_data(data, vtype, selection)
@@ -1151,6 +1168,18 @@ def subtract_background(data, background):
         rate = bkg.counts.to_value(u.ct / u.s)
         norm = scale / (data.t_norm * data.livefrac)
         variance += (quadratic * rate**2 - 2 * cross * rate) * (u.ct * norm) ** 2
+    if data.ssw_spectrogram_bins is not None:
+        rate = bkg.counts.to_value(u.ct / u.s)
+        rate_variance = bkg.counts_err.to_value(u.ct / u.s) ** 2
+        time_variances = []
+        for bins in data.ssw_spectrogram_bins:
+            science_counts, exposure, science_variance, relative = np.moveaxis(bins, -1, 0)
+            residual = science_counts - exposure * rate
+            per_bin = science_variance + exposure**2 * rate_variance + (relative * residual) ** 2
+            # IDL's abs(residual) * f_div(error, residual) is zero at exact cancellation.
+            time_variances.append(np.where(residual == 0, 0, per_bin).sum(axis=0))
+        norm = scale / (data.t_norm * data.livefrac)
+        variance = np.stack(time_variances) * (u.ct * norm) ** 2
     counts_err = np.sqrt(variance)
     return data._replace(counts=data.counts - scale * bkg.counts, counts_err=counts_err)
 

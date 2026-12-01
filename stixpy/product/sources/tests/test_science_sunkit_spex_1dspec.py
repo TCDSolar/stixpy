@@ -123,6 +123,7 @@ def expected_bkgdet():
 def _get_spectrum(cpd, flare_location, *, time_indices, detector_indices, elut_correction, bkg, pixel_indices=None):
     data = cpd.get_data(
         vtype="c",
+        ssw_compatible=True,
         time_indices=time_indices,
         detector_indices=detector_indices,
         pixel_indices=pixel_indices,
@@ -305,10 +306,9 @@ def _assert_counts(spec, expected, variant):
     assert np.all(np.isfinite(counts))
     assert np.all(counts_err >= 0)
     assert np.all(np.isfinite(counts_err))
-    # Historical FITS fixtures used clipping and earlier uncertainty
-    # conventions. Live HISSW tests cover signed counts and uncertainties.
-    if expected is not None and variant in {_VARIANTS[(mode, "nobkgsub")] for mode in ("elut", "noelut")}:
-        assert_allclose(counts, expected[variant]["counts"], rtol=1e-7)
+    if expected is not None:
+        assert_allclose(counts, expected[variant]["counts"], rtol=1e-6, atol=1e-6)
+        assert_allclose(counts_err, expected[variant]["counts_err"], rtol=1e-6, atol=1e-6)
 
 
 # ---------------------------------------------------------------------------

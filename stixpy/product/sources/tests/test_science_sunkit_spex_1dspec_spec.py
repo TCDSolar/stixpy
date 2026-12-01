@@ -104,7 +104,9 @@ def _get_spectrum(spec_prod, *, time_indices, elut_correction, bkg):
     No detector_indices or pixel_indices are passed: a spectrogram is already summed over detectors and pixels on
     board.
     """
-    data = spec_prod.get_data(vtype="c", time_indices=time_indices, elut_correction=elut_correction)
+    data = spec_prod.get_data(
+        vtype="c", time_indices=time_indices, elut_correction=elut_correction, ssw_compatible=True
+    )
     if bkg is not None:
         data = subtract_background(data, bkg)
     # No photon-axis trim: the reference SRM was generated before srm_e_min existed, so it still spans the full 3210
@@ -215,10 +217,9 @@ def _assert_counts(spec, expected, variant):
     assert np.all(np.isfinite(counts))
     assert np.all(counts_err >= 0)
     assert np.all(np.isfinite(counts_err))
-    # Historical FITS fixtures used clipping and earlier uncertainty
-    # conventions. Live HISSW tests cover signed counts and uncertainties.
-    if expected is not None and variant == _VARIANTS[("noelut", "nobkgsub")]:
-        assert_allclose(counts, expected[variant]["counts"], rtol=3e-6)
+    if expected is not None:
+        assert_allclose(counts, expected[variant]["counts"], rtol=1e-6, atol=1e-6)
+        assert_allclose(counts_err, expected[variant]["counts_err"], rtol=1e-6, atol=1e-6)
 
 
 # ---------------------------------------------------------------------------

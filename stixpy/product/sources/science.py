@@ -22,7 +22,7 @@ from stixpy.calibration.elut import get_elut
 from stixpy.io.readers import read_subc_params
 from stixpy.product.product import L1Product
 from stixpy.product.sources._background import _bkg_check, _bkg_selection, _restrict, _used
-from stixpy.product.sources._corrections import _add_livetime, _apply_elut, _elut_factor, _livetime_groups
+from stixpy.product.sources._corrections import _add_livetime, _apply_elut, _elut_factor, _livefrac, _livetime_groups
 from stixpy.product.sources._countdata import ERROR_MODELS, _load, _select, _select_times
 from stixpy.product.sources._selection import (
     DETECTOR,
@@ -141,9 +141,9 @@ class DataSelection:
     elut_correction: bool
     """Whether the ELUT correction was applied (never for a spectrogram)."""
     ssw_compatible: bool
-    """Use SSW conventions for spectrogram livetime and legacy detector uncertainties."""
+    """Use SSW conventions for spectrogram livetime and STIX-GSW v0.6.2 detector uncertainties."""
     error_model: str
-    """The error model, "legacy" or "correlated"."""
+    """The error model, "ssw" or "correlated"."""
     spectrogram: bool
     """Whether the product is a spectrogram, summed on board over `detectors` and `pixels`."""
     summed_pixels: bool
@@ -179,7 +179,7 @@ class SelectedData(NamedTuple):
     """Livetime fraction, shape ``(time, detector, 1, 1)``, or None without the livetime correction."""
     livefrac_error: u.Quantity | None
     """Livetime uncertainty in counts, already included in `counts_err`, or None without the livetime correction.
-    With ``error_model="legacy"`` it is not normalised by ``vtype``."""
+    With ``error_model="ssw"`` it is not normalised by ``vtype``."""
     elut_cor_fac: np.ndarray | None
     """ELUT correction factor applied to the counts, broadcastable against them, or None without the ELUT
     correction."""
@@ -196,6 +196,9 @@ class SelectedData(NamedTuple):
 
     ssw_spectrogram_variance: np.ndarray | None = None
     """Coefficients of the extra SSW spectrogram livetime variance in count space."""
+
+    ssw_spectrogram_bins: tuple[np.ndarray, ...] | None = None
+    """Original spectrogram bins retained to apply SSW's zero-residual rule before time aggregation."""
 
     background_exposure_rss: u.Quantity | None = None
     """Effective exposure for SSW-style background error propagation across time."""
@@ -250,11 +253,12 @@ class SelectedData(NamedTuple):
             background_exposure_rss=data.background_exposure_rss,
             counts_err=counts_err,
             ssw_spectrogram_variance=data.ssw_spectrogram_variance,
+            ssw_spectrogram_bins=data.ssw_spectrogram_bins,
             t_norm=t_norm,
             e_norm=e_norm,
             livefrac=livefrac,
             livefrac_error=data.livefrac_err
-            if data.error_model == "legacy" or data.livefrac_err is None
+            if data.error_model == "ssw" or data.livefrac_err is None
             else data.livefrac_err * norm,
             elut_cor_fac=data.elut_cor_fac,
             times=data.times,
@@ -792,7 +796,7 @@ class ScienceData(L1Product):
         sum_detectors=False,
         livetime_correction=True,
         elut_correction=True,
-        error_model="legacy",
+        error_model=None,
         ssw_compatible=False,
     ):
         """
@@ -842,21 +846,19 @@ class ScienceData(L1Product):
         elut_correction : bool, optional
             Apply the ELUT correction to pixel data. Default True. Spectrograms are
             never ELUT corrected, see the Notes.
-        error_model : {'legacy', 'correlated'}, optional
-            How the uncertainties are combined. 'legacy' (default) combines them as
-            stixpy has so far. 'correlated' adds each part as its correlations
+        error_model : {'correlated', 'ssw'}, optional
+            How the uncertainties are combined. 'correlated' (default) adds each part as its correlations
             need: the statistical uncertainty in quadrature everywhere, and the
             livetime uncertainty linearly over the pixels and energies of a
             detector and over the two detectors on one trigger counter, and in
             quadrature between trigger counters and time bins. It also gives a time
             range the summed duration of its bins rather than its span. See the
-            Notes.
-
+            Notes. The 'ssw' model selects STIX-GSW v0.6.2 conventions.
 
         ssw_compatible : bool, optional
             Use analytic trigger uncertainty propagation and per-pixel quadrature for
             pixel data, and truncate the nominal trigger count per counter for
-            spectrograms. Requires ``error_model="legacy"``. Default False.
+            spectrograms. Automatically selects ``error_model="ssw"``. Default False.
 
         Returns
         -------
@@ -874,7 +876,7 @@ class ScienceData(L1Product):
             If a selection is outside the file or the product's energy table, if a
             detector label is not recognised, if ``detector_indices="bkg"`` is given
             with pixels other than [2, 5], if a time range spans an RCR change, if
-            `vtype` is not 'c', 'cr' or 'dcr', or if `error_model` is not 'legacy'
+            `vtype` is not 'c', 'cr' or 'dcr', or if `error_model` is not 'ssw'
             or 'correlated'.
 
         Notes
@@ -897,11 +899,9 @@ class ScienceData(L1Product):
         does not: averaged over the detectors and pixels summed on board, the
         calibrated edges are within 0.01 keV of the science edges.
 
-        With ``error_model='legacy'`` the livetime uncertainty is added to
+        With ``error_model='ssw'`` the livetime uncertainty is added to
         ``counts_err`` before the detectors and time bins are combined, and then
-        summed in quadrature like the statistical uncertainty. This treats it as
-        independent between detectors and time bins, though two detectors share
-        each trigger counter. Time ranges take their span as their duration, and
+        summed in quadrature like the statistical uncertainty, matching the v0.6.2 SSW convention. Time ranges use the sum of their bin durations, and
         the ``livefrac_error`` returned is combined as an RMS over detectors.
 
         With ``error_model='correlated'`` the livetime uncertainty is kept apart
@@ -909,10 +909,12 @@ class ScienceData(L1Product):
         combination. ``livefrac_error`` then holds the combined livetime
         uncertainty, normalised like the counts.
         """
-        if ssw_compatible and error_model == "correlated":
-            raise ValueError('ssw_compatible=True requires error_model="legacy".')
-        if error_model not in ERROR_MODELS:
+        if error_model is not None and error_model not in ERROR_MODELS:
             raise ValueError(f"error_model must be one of {ERROR_MODELS}, not {error_model!r}.")
+        if ssw_compatible and error_model == "correlated":
+            raise ValueError('ssw_compatible=True requires error_model="ssw".')
+        ssw_compatible = ssw_compatible or error_model == "ssw"
+        error_model = "ssw" if ssw_compatible else "correlated"
 
         energy_indices = _energy_indices_format(energy_indices, self.energies)
         if time_indices is not None:
@@ -964,10 +966,27 @@ class ScienceData(L1Product):
                 # subtract_background can evaluate it at the background rate.
                 counts = data.counts.to_value(u.ct)
                 extra = (data.livefrac_err * data.livefrac).to_value(u.ct)
-                relative = np.divide(extra, counts, out=np.zeros_like(extra), where=counts != 0)
+                # Relative livetime uncertainty remains defined when science counts are zero.
+                _, unit_error = _livefrac(
+                    self, np.ones_like(counts) * u.ct, selection.checked_pixels, ssw_compatible=True
+                )
+                relative = unit_error.to_value(u.ct) * data.livefrac
                 slope = exposure.to_value(u.s) * relative
                 coefficients = np.stack((extra**2, extra * slope, slope**2), axis=-1)
-                data = replace(data, ssw_spectrogram_variance=coefficients)
+                original = np.stack(
+                    (
+                        counts,
+                        np.broadcast_to(exposure.to_value(u.s), counts.shape),
+                        data.counts_err.to_value(u.ct) ** 2,
+                        np.broadcast_to(relative, counts.shape),
+                    ),
+                    axis=-1,
+                )
+                data = replace(
+                    data,
+                    ssw_spectrogram_variance=coefficients,
+                    ssw_spectrogram_bins=tuple(original[i : i + 1] for i in range(len(original))),
+                )
         data = _select_times(data, time_indices, sum_all_times)
         selection = replace(selection, detectors=data.detectors, pixels=data.pixels.any(axis=0))
         selected = SelectedData.from_count_data(data, vtype, selection)
@@ -1149,6 +1168,18 @@ def subtract_background(data, background):
         rate = bkg.counts.to_value(u.ct / u.s)
         norm = scale / (data.t_norm * data.livefrac)
         variance += (quadratic * rate**2 - 2 * cross * rate) * (u.ct * norm) ** 2
+    if data.ssw_spectrogram_bins is not None:
+        rate = bkg.counts.to_value(u.ct / u.s)
+        rate_variance = bkg.counts_err.to_value(u.ct / u.s) ** 2
+        time_variances = []
+        for bins in data.ssw_spectrogram_bins:
+            science_counts, exposure, science_variance, relative = np.moveaxis(bins, -1, 0)
+            residual = science_counts - exposure * rate
+            per_bin = science_variance + exposure**2 * rate_variance + (relative * residual) ** 2
+            # IDL's abs(residual) * f_div(error, residual) is zero at exact cancellation.
+            time_variances.append(np.where(residual == 0, 0, per_bin).sum(axis=0))
+        norm = scale / (data.t_norm * data.livefrac)
+        variance = np.stack(time_variances) * (u.ct * norm) ** 2
     counts_err = np.sqrt(variance)
     return data._replace(counts=data.counts - scale * bkg.counts, counts_err=counts_err)
 

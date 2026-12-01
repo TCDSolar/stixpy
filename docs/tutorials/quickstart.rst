@@ -52,7 +52,8 @@ Downloading the data is then a simple as fetching the data.
    :include-source: true
    :nofigs:
 
-   ql_files = Fido.fetch(ql_query)
+   #  max_conn=1, max_splits=1 only add for CI
+   ql_files = Fido.fetch(ql_query, max_conn=1, max_splits=1)
 
 
 
@@ -141,7 +142,8 @@ Lets download a spectrogram (spec) and some compressed pixel data (cpd) that cov
    :include-source: true
    :nofigs:
 
-   sci_files = Fido.fetch(sci_query[0][[4,-1]])
+   # max_conn=1, max_splits=1 only add for CI
+   sci_files = Fido.fetch(sci_query[0][[4,-1]], max_conn=1, max_splits=1)
    sci_files = sorted(sci_files)
 
 Now lets create a spectrogram, similar to Sunpy Map and TimeSeries stixpy Procduct can take a number of input types and

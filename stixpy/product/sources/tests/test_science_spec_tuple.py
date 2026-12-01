@@ -7,9 +7,7 @@ from numpy.testing import assert_allclose
 import astropy.units as u
 from astropy.io import fits
 
-from stixpy.calibration.elut import get_elut_correction
 from stixpy.product import Product
-from stixpy.product.sources._selection import _kept_energy_bins, _on_indices
 from stixpy.product.sources.science import subtract_background
 
 SPEC_URL = "https://pub099.cs.technik.fhnw.ch/fits/L1/2024/03/10/SCI/solo_L1_stix-sci-xray-spec_20240310T073505-20240310T134008_V02_2403103995-60712.fits"
@@ -108,13 +106,8 @@ def _assert_counts(result, expected, label):
     background_subtracted = "WITH_BKGSUB" in label
     if not background_subtracted:
         assert np.all(counts >= 0)
-    # Historical spectrogram backgrounds used a different detector selection.
-    # Live HISSW tests compare the v0.6.2 background calculation.
-    if expected is not None and not background_subtracted:
-        # The saved IDL reference clips negative background-subtracted bins.
-        counts = counts * _reference_elut_factor()
-        comparison = np.maximum(counts, 0) if background_subtracted else counts
-        assert_allclose(comparison, expected[label]["counts"], rtol=RTOL, atol=ATOL)
+    if expected is not None:
+        assert_allclose(counts, expected[label]["counts"], rtol=RTOL, atol=ATOL)
 
 
 def _assert_counts_err(result, expected, label):
@@ -122,24 +115,8 @@ def _assert_counts_err(result, expected, label):
     assert counts_err.ndim == 2
     assert np.all(np.isfinite(counts_err))
     assert np.all(counts_err >= 0)
-    # The saved errors use the older trigger-bound rounding model.
-    # test_hissw_v062 compares the analytic SSW errors directly with IDL.
-
-
-def _reference_elut_factor():
-    """
-    The ELUT factor the reference spectrogram counts include, averaged over the detectors and pixels summed on board.
-
-    get_data no longer ELUT corrects spectrograms, as STIX-GSW does not; this is the factor it applied before.
-    """
-    spec_prod = Product(SPEC_URL)
-    _, _, bins, bins_actual = get_elut_correction(np.array(spec_prod.energies["channel"]), spec_prod)
-    detectors, pixels = _on_indices(spec_prod.detector_masks.masks), _on_indices(spec_prod.pixel_masks.masks)
-
-    def mean(values):
-        return values[:, :, pixels].mean(axis=2)[:, detectors].mean(axis=1)
-
-    return (mean(bins) / mean(bins_actual))[..., _kept_energy_bins(spec_prod.energies)]
+    if expected is not None:
+        assert_allclose(counts_err, expected[label]["counts_err"], rtol=RTOL, atol=ATOL)
 
 
 # ---------------------------------------------------------------------------

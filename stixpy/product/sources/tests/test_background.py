@@ -219,23 +219,24 @@ def test_selected_detector_ids_follow_count_order():
     assert_allclose(selected.counts[0, :, 0, 0].to_value(u.ct), [3, 1])
 
 
-def test_correlated_matches_legacy_without_combining(cpd, bkg):
+def test_correlated_is_default(cpd, bkg):
     # with nothing combined over detectors or time, the parts of the uncertainty add up the same way
     kwargs = {"vtype": "c", "detector_indices": [0], **NO_ELUT}
-    legacy = subtract_background(cpd.get_data(**kwargs), bkg)
+    default = subtract_background(cpd.get_data(**kwargs), bkg)
     correlated = subtract_background(cpd.get_data(error_model="correlated", **kwargs), bkg)
-    assert_allclose(correlated.counts, legacy.counts)
-    assert_allclose(correlated.counts_err, legacy.counts_err)
+    assert_allclose(correlated.counts, default.counts)
+    assert_allclose(correlated.counts_err, default.counts_err)
 
 
-@pytest.mark.parametrize("error_model", ["legacy", "correlated"])
+@pytest.mark.parametrize("error_model", ["ssw", "correlated"])
 def test_background_error_linear_over_time(bkg, error_model):
     # no science counts, so the background is the whole uncertainty: one measurement scaled to all three time bins
     empty = _make_product(CompressedPixelData, np.zeros((3, 32, 12, 4)))
     kwargs = {"vtype": "c", "detector_indices": [0], "pixel_indices": [0], "error_model": error_model, **NO_ELUT}
     one = subtract_background(empty.get_data(time_indices=[0], **kwargs), bkg)
     three = subtract_background(empty.get_data(time_indices=[[0, 2]], **kwargs), bkg)
-    assert_allclose(three.counts_err, 3 * one.counts_err)
+    scale = np.sqrt(3) if error_model == "ssw" else 3
+    assert_allclose(three.counts_err, scale * one.counts_err)
     assert_allclose(three.counts, -3 * 0.02 * u.ct)
 
 
@@ -281,3 +282,31 @@ def test_spectrogram_background_with_unequal_live_exposures(ssw_compatible):
         background_error = np.sqrt(subtracted.counts_err**2 - per_bin.counts_err**2)
         expected_variance = combined.counts_err**2 + background_error.sum(axis=0, keepdims=True) ** 2
     assert_allclose(combined_subtracted.counts_err**2, expected_variance)
+
+
+def test_ssw_compatibility_selects_ssw_errors(cpd):
+    assert cpd.get_data(**NO_ELUT).selection.error_model == "correlated"
+    compatible = cpd.get_data(ssw_compatible=True, **NO_ELUT)
+    explicit = cpd.get_data(error_model="ssw", **NO_ELUT)
+    assert compatible.selection.error_model == "ssw"
+    assert explicit.selection.ssw_compatible
+    assert_allclose(compatible.counts_err, explicit.counts_err)
+    with pytest.raises(ValueError, match="requires"):
+        cpd.get_data(ssw_compatible=True, error_model="correlated", **NO_ELUT)
+    with pytest.raises(ValueError, match="error_model must be"):
+        cpd.get_data(error_model="legacy", **NO_ELUT)
+
+
+def test_ssw_spectrogram_zero_science_counts_keep_livetime_error():
+    science = _make_product(Spectrogram, np.zeros((1, 1)))
+    background = _make_product(CompressedPixelData, np.ones((1, 32, 12, 1)), triggers=0)
+    selected = science.get_data(vtype="c", ssw_compatible=True, **NO_ELUT)
+    result = subtract_background(selected, background)
+    livefrac = selected.livefrac
+    # IDL propagates the live-time uncertainty on the nonzero residual even
+    # though the original science bin contains no photons.
+    remaining = 1 - 1000 * 11.2e-6
+    relative = (11.2e-6 / remaining + 0.94059104 * 1.10e-6 / remaining**2) * np.sqrt(16_000) / 16
+    expected_variance = 384 * livefrac**2 + (384 * livefrac * relative) ** 2
+    assert_allclose(result.counts.to_value(u.ct), -384 * livefrac)
+    assert_allclose(result.counts_err.to_value(u.ct) ** 2, expected_variance)

@@ -71,12 +71,16 @@ def _read_expected_values(path):
     with fits.open(path) as hdul:
         values = {}
         for label in list(_VARIANTS.values()) + [f"BKGDET_{v}" for v in _VARIANTS.values()]:
-            # Index by full EXTNAME rather than matching on a "COUNTS_"
-            # prefix: COUNTS_ERR_* also starts with COUNTS_, so prefix
-            # matching would pull the error extensions in as counts.
+            # ELUT-on values share the IDL base arrays and one static factor
+            # per energy channel. Reconstruct in float64 to avoid extra rounding.
+            base = label if label.endswith("_NOELUT") else label + "_NOELUT"
+            factor = 1.0
+            if not label.endswith("_NOELUT"):
+                factor_name = "ELUT_BKGDET" if label.startswith("BKGDET_") else "ELUT_TOP24"
+                factor = hdul[factor_name].data.astype(np.float64)
             values[label] = {
-                "counts": hdul[f"COUNTS_{label}"].data,
-                "counts_err": hdul[f"COUNTS_ERR_{label}"].data,
+                "counts": hdul[f"COUNTS_{base}"].data.astype(np.float64) * factor,
+                "counts_err": hdul[f"COUNTS_ERR_{base}"].data.astype(np.float64) * factor,
             }
         return values
 
@@ -233,9 +237,7 @@ def _assert_counts(result, expected, label):
     if not background_subtracted:
         assert np.all(counts >= 0)
     if expected is not None:
-        # The saved IDL reference clips negative background-subtracted bins.
-        comparison = np.maximum(counts, 0) if background_subtracted else counts
-        assert_allclose(comparison, expected[label]["counts"], rtol=1e-6, atol=5e-6)
+        assert_allclose(counts, expected[label]["counts"], rtol=1e-6, atol=5e-6)
 
 
 def _assert_counts_err(result, expected, label):
@@ -243,8 +245,8 @@ def _assert_counts_err(result, expected, label):
     assert counts_err.shape == EXPECTED_SHAPE
     assert np.all(np.isfinite(counts_err))
     assert np.all(counts_err >= 0)
-    # Historical errors use trigger-bound rounding and a different pixel reduction.
-    # test_hissw_v062 compares the v0.6.2 errors directly with IDL.
+    if expected is not None:
+        assert_allclose(counts_err, expected[label]["counts_err"], rtol=1e-6, atol=1e-6)
 
 
 # ---------------------------------------------------------------------------

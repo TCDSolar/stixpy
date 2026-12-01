@@ -25,9 +25,8 @@ from stixpy.product.sources._selection import (
 
 __all__ = []
 
-#: The error models of `~stixpy.product.sources.science.ScienceData.get_data`: "legacy", as stixpy has combined the
-#: uncertainties so far, and "correlated", which adds them as their correlations need (see `_REDUCTIONS`).
-ERROR_MODELS = ("legacy", "correlated")
+#: Correlated propagation is the default; "ssw" reproduces STIX-GSW v0.6.2.
+ERROR_MODELS = ("correlated", "ssw")
 
 #: The trigger counter of each detector. Two detectors share each counter, and so a livetime fraction.
 _TRIGGERS = np.asarray(STIX_INSTRUMENT.subcol_adc_mapping)
@@ -77,7 +76,7 @@ def _duration_weighted_mean(values, axis, start, end, data):
 # How each array field is combined over a [start, end] range of each axis, for each error model. None leaves the field
 # as it is on that axis: it is neither indexed nor combined.
 _REDUCTIONS = {
-    "legacy": {
+    "ssw": {
         # time, detector, pixel, energy
         "counts": (_sum, _sum, _sum, _sum),
         # includes the livetime uncertainty, folded in before the detectors are combined
@@ -116,7 +115,7 @@ class _CountData:
     axis, and is left alone by indexing and `combine`. `combine` reduces each field as `_REDUCTIONS` sets out for
     the `error_model`.
 
-    With the "legacy" error model `counts_err` is the whole uncertainty. With "correlated" it is the statistical
+    With the "ssw" error model `counts_err` is the whole uncertainty. With "correlated" it is the statistical
     part, and the livetime part is kept in `livefrac_err` until `total_err` adds it, so that each is combined as its
     correlations need.
     """
@@ -124,11 +123,11 @@ class _CountData:
     counts: u.Quantity
     """Counts, shape (time, detector, pixel, energy)."""
     counts_err: u.Quantity
-    """1-sigma uncertainty of `counts`: all of it ("legacy") or the statistical part ("correlated")."""
+    """1-sigma uncertainty of `counts`: all of it ("ssw") or the statistical part ("correlated")."""
     livefrac: np.ndarray | None
     """Livetime fraction, e.g. shape (time, detector, 1, 1), or None without the livetime correction."""
     livefrac_err: u.Quantity | None
-    """Livetime uncertainty in counts, or None. Already in `counts_err` with the "legacy" error model."""
+    """Livetime uncertainty in counts, or None. Already in `counts_err` with the "ssw" error model."""
     elut_cor_fac: np.ndarray | None
     """ELUT correction factor applied to the counts, or None without the ELUT correction."""
     times: Time
@@ -143,8 +142,8 @@ class _CountData:
     """Shape (pixel, 12), True for the pixels that are on and held by each position on the pixel axis."""
     rcr: np.ndarray
     """RCR state of each time bin."""
-    error_model: str = "legacy"
-    """"legacy" or "correlated", see `ERROR_MODELS`."""
+    error_model: str = "correlated"
+    """"ssw" or "correlated", see `ERROR_MODELS`."""
 
     ssw_spectrogram_variance: np.ndarray | None = None
     """Coefficients of the extra SSW livetime variance in background rate (ct/s)."""
@@ -208,7 +207,7 @@ class _CountData:
         The whole 1-sigma uncertainty of `counts`: `counts_err`, with the livetime uncertainty added in quadrature
         for the "correlated" error model.
         """
-        if self.error_model == "legacy":
+        if self.error_model == "ssw":
             return self.counts_err
         if self.livefrac_err is None:
             return self.counts_err
@@ -220,7 +219,7 @@ class _CountData:
 
         The array fields are reduced as `_REDUCTIONS` sets out. A time range is centred between the start of its
         first bin and the end of its last, and takes the RCR state of its first bin. Its duration is that span with
-        the "legacy" error model, and the sum of the durations of its bins, which leaves out any gaps between them,
+        the "ssw" error model, and the sum of the durations of its bins, which leaves out any gaps between them,
         with "correlated".
         An energy range runs from the lower edge of its first bin to the upper edge of its last, and the energy table
         is rebuilt with only ``e_low`` and ``e_high``. A detector or pixel range holds every detector or pixel of the
@@ -266,7 +265,7 @@ class _CountData:
                 bin_start = self.times[start] - self.durations[start] * 0.5
                 span = self.times[end] + self.durations[end] * 0.5 - bin_start
                 times.append(bin_start + span * 0.5)
-                if self.error_model == "legacy":
+                if self.error_model == "ssw":
                     durations.append(span.to(u.s))
                 else:
                     durations.append(np.sum(self.durations[start : end + 1]).to(u.s))
@@ -360,7 +359,7 @@ def _on(masks, n_total):
     return on
 
 
-def _load(product, error_model="legacy"):
+def _load(product, error_model="correlated"):
     """
     Load the counts of a science product, without any correction.
 
@@ -372,7 +371,7 @@ def _load(product, error_model="legacy"):
     ----------
     product : ScienceData
         Pixel data or spectrogram product.
-    error_model : {"legacy", "correlated"}, optional
+    error_model : {"ssw", "correlated"}, optional
         How the uncertainties are combined from here on (see `_CountData`).
 
     Returns

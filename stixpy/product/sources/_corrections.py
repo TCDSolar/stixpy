@@ -143,7 +143,7 @@ def _livefrac(product, counts, pixel_indices, per_pixel=False, *, ssw_compatible
         None for all pixels. Ignored for spectrogram products.
     per_pixel : bool, optional
         Give each pixel the uncertainty of its own counts (the "correlated"
-        error model) rather than spreading the total (the "legacy" one).
+        error model) rather than spreading the total (the "ssw" one).
 
     Returns
     -------
@@ -448,18 +448,6 @@ def _livetime_groups(data, detector_indices):
     return [detector_indices]
 
 
-def _adc_covariance(errors, detectors):
-    """Return each detector's contribution to the off-diagonal ADC variance."""
-    adc = STIX_INSTRUMENT.subcol_adc_mapping[detectors]
-    covariance = np.zeros_like(errors**2)
-    for channel in np.unique(adc):
-        members = adc == channel
-        if np.count_nonzero(members) > 1:
-            shared = errors[:, members]
-            covariance[:, members] = shared * (shared.sum(axis=1, keepdims=True) - shared)
-    return covariance
-
-
 def _correct_livetime(data, groups, *, shared_adc=False):
     """
     Apply the livetime correction by detector group, and sum the pixels.
@@ -481,17 +469,11 @@ def _correct_livetime(data, groups, *, shared_adc=False):
     Returns
     -------
     _CountData
-        With one pixel position. With the "legacy" error model `livefrac_err` is kept as it was.
+        With one pixel position. With the "ssw" error model `livefrac_err` is kept as it was.
     """
     changes = {}
-    if data.error_model == "legacy":
+    if data.error_model == "ssw":
         counts_err = _livetime_uncertainty(data.counts_err, data.livefrac_err, data.livefrac)
-        if shared_adc and data.livefrac_err is not None:
-            err = np.sqrt(np.nansum(data.livefrac_err**2, axis=PIXEL, keepdims=True))
-            variance = counts_err**2
-            for group in groups:
-                variance[:, group] += _adc_covariance(err[:, group], group)
-            counts_err = np.sqrt(variance)
     else:
         counts_err = np.sqrt(np.nansum((data.counts_err / data.livefrac) ** 2, axis=PIXEL, keepdims=True))
         livefrac_err = np.nansum(data.livefrac_err, axis=PIXEL, keepdims=True)

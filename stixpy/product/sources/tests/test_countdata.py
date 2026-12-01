@@ -104,6 +104,7 @@ def test_combine_energy(data):
 
 
 def test_combine_detector(data):
+    data = replace(data, error_model="ssw")
     out = data.combine(DETECTOR, [[0, 2]])
     assert_allclose(out.counts[:, 0], data.counts.sum(axis=1))
     assert_allclose(out.counts_err[:, 0], np.sqrt((data.counts_err**2).sum(axis=1)))
@@ -116,6 +117,7 @@ def test_combine_detector(data):
 
 
 def test_combine_pixel(data):
+    data = replace(data, error_model="ssw")
     out = data.combine(PIXEL, [[0, 1]])
     assert_allclose(out.counts[:, :, 0], data.counts.sum(axis=2))
     assert_allclose(out.livefrac_err[:, :, 0], np.sqrt((data.livefrac_err**2).sum(axis=2)))
@@ -168,7 +170,8 @@ def test_combine_time_correlated(data):
     assert_allclose(out.total_err(), np.sqrt(out.counts_err**2 + out.livefrac_err**2))
 
 
-def test_total_err_legacy(data):
+def test_total_err_ssw(data):
+    data = replace(data, error_model="ssw")
     assert data.total_err() is data.counts_err
 
 

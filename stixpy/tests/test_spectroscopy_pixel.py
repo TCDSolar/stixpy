@@ -2,7 +2,9 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from ndcube import NDCollection, NDCubeSequence
 from numpy.testing import assert_allclose
+from sunkit_spex.spectrum.spectrum import Spectrum
 
 import astropy.units as u
 from astropy.io import fits
@@ -10,9 +12,7 @@ from astropy.io import fits
 from stixpy.imaging.flare_location import estimate_flare_location
 from stixpy.product import Product
 from stixpy.product.sources.science import subtract_background
-
-Spectrum = pytest.importorskip("sunkit_spex.spectrum.spectrum").Spectrum
-to_spectrum = pytest.importorskip("stixpy.spectroscopy").to_spectrum
+from stixpy.spectroscopy import to_spectrum
 
 # Each selection uses its own integration window. The reference files bear this
 # out: the top24 file stores EXPTIME ~4.00 s (the 5 s window below) while the
@@ -24,7 +24,7 @@ T_RANGE_BKGDET = [["2024-03-10T12:05:40", "2024-03-10T12:06:40"]]
 CPD_URL = "https://pub099.cs.technik.fhnw.ch/fits/L1/2024/03/10/SCI/solo_L1_stix-sci-xray-cpd_20240310T115906-20240310T121540_V02_2403109216-57290.fits"
 BKG_URL = "https://pub099.cs.technik.fhnw.ch/fits/L1/2024/03/08/SCI/solo_L1_stix-sci-xray-cpd_20240308T193915-20240308T203235_V02_2403087339-57240.fits"
 
-# Reference values live in FITS files next to this test module (data/):
+# Reference values are shared with the product tests in product/sources/tests/data/:
 #   expected_values_top24_detector_sum_new.fits    -> detector_indices="top24"
 #   expected_values_bkg_detector_sum_new.fits       -> detector_indices=[9], pixel_indices=[2, 5]
 #
@@ -43,7 +43,7 @@ BKG_URL = "https://pub099.cs.technik.fhnw.ch/fits/L1/2024/03/08/SCI/solo_L1_stix
 # bkg=<bkg product> call) since the SRM doesn't depend on ELUT correction or
 # background subtraction. Flare location isn't stored here - it's estimated
 # fresh from the CPD product every run, via the `flare_location` fixture below.
-DATA_DIR = Path(__file__).parent / "data"
+DATA_DIR = Path(__file__).parents[1] / "product" / "sources" / "tests" / "data"
 EXPECTED_VALUES_TOP24_PATH = DATA_DIR / "expected_values_top24_detector_sum_new.fits.gz"
 EXPECTED_VALUES_BKGDET_PATH = DATA_DIR / "expected_values_bkg_detector_sum_new.fits.gz"
 
@@ -512,20 +512,18 @@ def test_flare_angle(spec_top24_nobkgsub_elut):
 
 @pytest.mark.remote_data
 def test_detector_expand_and_sequence(cpd_2024_03_10):
-    ndcube = pytest.importorskip("ndcube")
-
     # without the ELUT correction, which is per detector when they are not summed
     per_detector = to_spectrum(
         cpd_2024_03_10.get_data(time_indices=[[0, 3]], detector_indices=[0, 1, 2], elut_correction=False)
     )
-    assert isinstance(per_detector, ndcube.NDCollection)
+    assert isinstance(per_detector, NDCollection)
     assert list(per_detector.keys()) == ["0", "1", "2"]
     assert all(isinstance(spec, Spectrum) for spec in per_detector.values())
 
     sequence = to_spectrum(
         cpd_2024_03_10.get_data(time_indices=[[0, 3], [4, 6]], detector_indices=[0, 1, 2], sum_detectors=True)
     )
-    assert isinstance(sequence, ndcube.NDCubeSequence)
+    assert isinstance(sequence, NDCubeSequence)
     assert len(sequence.data) == 2
 
     summed = to_spectrum(

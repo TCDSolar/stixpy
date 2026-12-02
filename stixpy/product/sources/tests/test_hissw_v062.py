@@ -13,8 +13,8 @@ from sunpy.data import cache
 from stixpy.product import Product
 from stixpy.product.sources._selection import _time_indices_format
 from stixpy.product.sources.science import subtract_background
-from stixpy.product.sources.tests import test_science_sunkit_spex_1dspec as pixel
-from stixpy.product.sources.tests import test_science_sunkit_spex_1dspec_spec as spectrogram
+from stixpy.tests import test_spectroscopy_pixel as pixel
+from stixpy.tests import test_spectroscopy_spectrogram as spectrogram
 
 pytestmark = [pytest.mark.hissw, pytest.mark.remote_data]
 

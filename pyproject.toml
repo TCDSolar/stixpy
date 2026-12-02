@@ -18,7 +18,7 @@ dependencies = [
     "packaging>=23.2",
     "intervaltree>=3.0.2",
     "roentgen>=2.2.0,<=2.4",
-    "matplotlib>=3.8.0",
+    "matplotlib>=3.9.0",
     "xrayvisim~=0.2.1"
 ]
 dynamic = ["version"]

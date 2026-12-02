@@ -3,29 +3,28 @@ from pathlib import Path
 import numpy as np
 import pytest
 from numpy.testing import assert_allclose
+from sunkit_spex.spectrum.spectrum import Spectrum
 
 import astropy.units as u
 from astropy.io import fits
 
 from stixpy.product import Product
 from stixpy.product.sources.science import subtract_background
-
-Spectrum = pytest.importorskip("sunkit_spex.spectrum.spectrum").Spectrum
-to_spectrum = pytest.importorskip("stixpy.spectroscopy").to_spectrum
+from stixpy.spectroscopy import to_spectrum
 
 # Integration window for the spectrum selection. The reference file stores
 # EXPTIME ~4.05 s, consistent with a ~5 s window.
 T_RANGE = [["2024-03-10T12:05:50", "2024-03-10T12:05:55"]]
 
 # TODO: point this at the spectrogram (sci-xray-spec) file covering the window
-# above. This is NOT the CPD file used by test_science_sunkit_spex_1dspec.py.
+# above. This is NOT the CPD file used by test_spectroscopy_pixel.py.
 SPEC_URL = "https://pub099.cs.technik.fhnw.ch/fits/L1/2024/03/10/SCI/solo_L1_stix-sci-xray-spec_20240310T073505-20240310T134008_V02_2403103995-60712.fits"
 
 # Background must be pixel data (sci-xray-cpd), as stx_convert_spectrogram
 # documents for fits_path_bk.
 BKG_URL = "https://pub099.cs.technik.fhnw.ch/fits/L1/2024/03/08/SCI/solo_L1_stix-sci-xray-cpd_20240308T193915-20240308T203235_V02_2403087339-57240.fits"
 
-# Reference values live in a FITS file next to this test module (data/), with
+# Reference values are shared with the product tests in product/sources/tests/data/, with
 # extensions:
 #   SRM                          (3210, 30), header GEOAREA [cm^2]
 #   COUNTS_WITH_BKG              (30,), header EXPTIME [s]
@@ -43,10 +42,10 @@ BKG_URL = "https://pub099.cs.technik.fhnw.ch/fits/L1/2024/03/08/SCI/solo_L1_stix
 #
 # No flare_location is passed: the calls under test leave it out, so the SRM is
 # built without a flare-location correction.
-DATA_DIR = Path(__file__).parent / "data"
+DATA_DIR = Path(__file__).parents[1] / "product" / "sources" / "tests" / "data"
 EXPECTED_VALUES_PATH = DATA_DIR / "expected_values_spec_sum.fits.gz"
 
-# See the note in test_science_sunkit_spex_1dspec.py: GEOAREA is stored rounded
+# See the note in test_spectroscopy_pixel.py: GEOAREA is stored rounded
 # to ~6 significant figures, so rtol=1e-6 fails on geo area alone.
 GEO_AREA_RTOL = 1e-4
 

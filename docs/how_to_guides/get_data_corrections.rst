@@ -122,5 +122,19 @@ for a set of detectors. This needs the optional ``spectroscopy`` dependencies:
     >>> from stixpy.spectroscopy import to_spectrum  # doctest: +REMOTE_DATA
     >>> spectrum = to_spectrum(data)  # doctest: +REMOTE_DATA
 
+The response uses the calibrated, energy-dependent grid transmission by default. To use
+the previous STIXpy geometric calculation, which is independent of photon energy, set
+``grid_model="geometric"``:
+
+.. code-block:: python
+
+    >>> spectrum = to_spectrum(data, grid_model="geometric")  # doctest: +REMOTE_DATA
+
+This calculation uses the grid slit widths, pitches and thicknesses, with internal
+shadowing, and sets transmission to 1 for the six finest grids. The same choice is
+available in `~stixpy.calibration.srm.get_srm` and
+`~stixpy.calibration.visibility.create_meta_pixels`. Spectral responses for the background
+detector always use its pixel transmission table.
+
 The SRM itself can also be made directly with `~stixpy.calibration.srm.get_srm`. See the
 :ref:`sphx_glr_generated_gallery_spectroscopy_demo.py` example for a complete walk through.

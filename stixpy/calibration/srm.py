@@ -99,6 +99,8 @@ def get_srm(
     rcr,
     flare_location: SkyCoord | None = None,
     ph_energy_min: u.Quantity[u.keV] | None = 3.5 * u.keV,
+    *,
+    grid_model="calibrated",
 ):
     """
     Build the spectral response matrix (SRM) for a set of detectors and pixels.
@@ -135,6 +137,10 @@ def get_srm(
     ph_energy_min : `~astropy.units.Quantity`, optional
         Photon bins with a lower edge below this are dropped. None keeps every
         photon bin. Default 3.5 keV.
+    grid_model : {'calibrated', 'geometric'}, optional
+        Grid transmission model, passed to `~stixpy.calibration.grid.get_grid_transmission`.
+        'geometric' uses the previous energy-independent calculation. The BKG
+        detector always uses its pixel transmission table. Default 'calibrated'.
 
     Returns
     -------
@@ -183,7 +189,7 @@ def get_srm(
         bkg_transmission = Table.read(BKG_GRID_TRANSMISSION_PATH, format="ascii.no_header", comment="[;~]")["col1"]
         grid_transmission = np.full(ph_mids.size, np.nanmean(bkg_transmission[pixels]))
     else:
-        grid_transmission = get_grid_transmission(ph_mids, detectors, flare_location).mean(axis=1)
+        grid_transmission = get_grid_transmission(ph_mids, detectors, flare_location, model=grid_model).mean(axis=1)
 
     srm = drm * (attenuation * grid_transmission)[:, None] / np.diff(e_edges)[None, :]
 

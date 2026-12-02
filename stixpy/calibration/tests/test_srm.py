@@ -4,6 +4,7 @@ from numpy.testing import assert_allclose
 
 import astropy.units as u
 
+from stixpy.calibration.grid import get_grid_transmission
 from stixpy.calibration.srm import SRM, _count_edges_in_drm, _group_count_channels, get_srm
 from stixpy.config.instrument import RCR_AREA
 
@@ -103,6 +104,23 @@ def test_get_srm_bkg_detector():
     pix7 = get_srm(COARSE_EDGES, 9, 7, 0)
     assert np.all(pix3.srm == 0)
     assert_allclose(pix0.srm / 0.1341096, pix7.srm / 0.1393076)
+
+
+def test_get_srm_geometric_grid_model():
+    calibrated = get_srm(COARSE_EDGES, 0, 0, 0)
+    geometric = get_srm(COARSE_EDGES, 0, 0, 0, grid_model="geometric")
+    ph_mids = (calibrated.photon_edges[:-1] + calibrated.photon_edges[1:]) / 2
+    transmission = get_grid_transmission(ph_mids, 0)[:, 0]
+    # Historical on-axis transmission of detector 0, independent of photon energy.
+    assert_allclose(geometric.srm, calibrated.srm * (0.38359416 / transmission)[:, None], rtol=1e-7)
+    assert_allclose(geometric.geometric_area, calibrated.geometric_area)
+    assert_allclose(geometric.photon_edges, calibrated.photon_edges)
+
+
+def test_get_srm_background_grid_model():
+    calibrated = get_srm(COARSE_EDGES, 9, [2, 5], 0)
+    geometric = get_srm(COARSE_EDGES, 9, [2, 5], 0, grid_model="geometric")
+    assert_allclose(geometric.srm, calibrated.srm, rtol=0, atol=0)
 
 
 def test_get_srm_cfl_detector():

@@ -9,10 +9,23 @@ build-backend = "setuptools.build_meta"
 name = "stixpy"
 description = "An open-source Python analysis library for the Spectrometer Telescope for Imaging X-rays (STIX) instrument on Solar Obriter."
 requires-python = ">=3.12"
-readme = {file = "README.rst", content-type="text/x-rst"}
-license = "BSD-3-Clause"
-license-files = ["LICENSE.rst"]
-authors = [{name="Shane Maloney", email = "shane.maloney@dias.ie"}]
+readme = { file = "README.rst", content-type = "text/x-rst" }
+license-files = ["licenses/LICENSE.rst"]
+classifiers = [
+   "Development Status :: 3 - Alpha",
+  "Intended Audience :: Science/Research",
+  "Natural Language :: English",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
+  "Programming Language :: Python :: 3 :: Only",
+  "Programming Language :: Python :: Implementation :: CPython",
+  "Topic :: Scientific/Engineering :: Physics"
+]
+authors = [
+  { name = "Shane Maloney", email = "shane.maloney@dias.ie" },
+]
 dependencies = [
     "sunpy[map,net,timeseries]>=7.0",
     "packaging>=23.2",
@@ -23,18 +36,6 @@ dependencies = [
 ]
 dynamic = ["version"]
 keywords = ["solar physics", "solar", "sun", "x-rays"]
-classifiers = [
-  "Development Status :: 3 - Alpha",
-  "Intended Audience :: Science/Research",
-  "Natural Language :: English",
-  "Operating System :: OS Independent",
-  "Programming Language :: Python",
-  "Programming Language :: Python :: 3",
-  "Programming Language :: Python :: 3.12",
-  "Programming Language :: Python :: 3.13",
-  "Programming Language :: Python :: 3.14",
-  "Topic :: Scientific/Engineering :: Physics"
-]
 
 [project.optional-dependencies]
 tests = [

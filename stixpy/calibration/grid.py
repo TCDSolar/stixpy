@@ -13,7 +13,7 @@ from astropy.table import Table
 
 from stixpy.coordinates.frames import STIXImaging
 
-__all__ = ["get_grid_transmission", "stx_grid_transmission"]
+__all__ = ["get_grid_transmission", "grid_transmission"]
 
 
 # Subcollimator numbers, 0-indexed (detector = subcollimator - 1), matching the
@@ -41,7 +41,7 @@ def _tungsten_path_length(ph_energy):
 
 
 @u.quantity_input
-def stx_grid_transmission(
+def grid_transmission(
     pitch: u.Quantity[u.mm],
     slit: u.Quantity[u.mm],
     thickness: u.Quantity[u.mm],
@@ -85,11 +85,9 @@ def stx_grid_transmission(
 
 
 @u.quantity_input(ph_energy=u.keV)
-def get_grid_transmission(ph_energy, detectors, flare_location: SkyCoord | None = None):
+def get_grid_transmission(ph_energy, detectors, flare_location: SkyCoord | None = None, *, model="calibrated"):
     r"""
-    Return the grid transmission for the requested sub-collimators, corrected
-    for internal shadowing, including the finest grids (1a/b/c, 2a/b/c) with
-    their rescaled pitch/thickness and disabled shadowing term.
+    Return the grid transmission for the requested sub-collimators.
 
     Parameters
     ----------
@@ -101,6 +99,12 @@ def get_grid_transmission(ph_energy, detectors, flare_location: SkyCoord | None 
     flare_location : `~astropy.coordinates.SkyCoord`, optional
         Location of the flare in the `~stixpy.coordinates.frames.STIXImaging`
         frame. If None, on-axis (0, 0) is assumed.
+    model : {'calibrated', 'geometric'}, optional
+        'calibrated' (default) uses the measured 10-15 keV transmission and an
+        energy-dependent tungsten wedge model, including the finest grids.
+        'geometric' restores the previous STIXpy calculation from grid slit
+        widths, pitches and thicknesses, with internal shadowing. It is energy
+        independent and sets the six finest grids and CFL/BKG to 1.
 
     Returns
     -------
@@ -108,12 +112,29 @@ def get_grid_transmission(ph_energy, detectors, flare_location: SkyCoord | None 
         Transmission array of shape (n_energies, n_detectors_requested), in
         the same order as `detectors`.
     """
+    if model not in ("calibrated", "geometric"):
+        raise ValueError(f"Unknown grid transmission model {model!r}; use 'calibrated' or 'geometric'.")
+
+    if flare_location is None:
+        flare_tx, flare_ty = 0 * u.deg, 0 * u.deg
+    else:
+        if not isinstance(flare_location, SkyCoord):
+            raise TypeError("flare_location must be a SkyCoord.")
+        if not isinstance(flare_location.frame, STIXImaging):
+            raise ValueError("flare_location must be in the STIXImaging frame.")
+        flare_tx, flare_ty = flare_location.Tx.to(u.deg), flare_location.Ty.to(u.deg)
+
+    detectors = np.atleast_1d(detectors)
     root = Path(__file__).parent.parent
     grid_info = Path(root, *["config", "data", "grid"])
 
     column_names = ["sc", "p", "o", "phase", "slit", "grad", "rms", "thick", "bwidth", "bpitch"]
     front = Table.read(grid_info / "grid_param_front.txt", format="ascii", names=column_names)
     rear = Table.read(grid_info / "grid_param_rear.txt", format="ascii", names=column_names)
+
+    if model == "geometric":
+        transmission = _geometric_grid_transmission(front, rear, flare_tx, flare_ty)
+        return np.broadcast_to(transmission[detectors], (np.atleast_1d(ph_energy).size, detectors.size)).copy()
 
     nominal_transmission_bkg = Table.read(
         grid_info / "nom_bkg_grid_transmission.txt", format="ascii.no_header", comment="[;~]"
@@ -145,16 +166,6 @@ def get_grid_transmission(ph_energy, detectors, flare_location: SkyCoord | None 
     attenuation_length = _tungsten_path_length(ph_energy)
     n_energies = len(attenuation_length)
 
-    if flare_location is None:
-        flare_tx, flare_ty = 0 * u.deg, 0 * u.deg
-    else:
-        if not isinstance(flare_location, SkyCoord):
-            raise TypeError("flare_location must be a SkyCoord in the STIXImaging frame.")
-        if not isinstance(flare_location.frame, STIXImaging):
-            raise ValueError("flare_location must be in the STIXImaging frame.")
-        flare_tx, flare_ty = flare_location.Tx.to(u.deg), flare_location.Ty.to(u.deg)
-
-    detectors = np.atleast_1d(detectors)
     n_det = len(detectors)
     subc_transm = np.zeros((n_energies, n_det))
 
@@ -215,13 +226,30 @@ def get_grid_transmission(ph_energy, detectors, flare_location: SkyCoord | None 
         slit_front = slit_to_pitch * pitch_front
         slit_rear = slit_to_pitch * pitch_rear
 
-        transm_front = stx_grid_transmission(
+        transm_front = grid_transmission(
             pitch_front, slit_front, thickness_front, attenuation_length, shadowing_correction=shadowing_correction
         )
-        transm_rear = stx_grid_transmission(
+        transm_rear = grid_transmission(
             pitch_rear, slit_rear, thickness_rear, attenuation_length, shadowing_correction=shadowing_correction
         )
 
         subc_transm[:, j] = transm_front * transm_rear
 
     return subc_transm
+
+
+def _geometric_grid_transmission(front, rear, flare_tx, flare_ty):
+    """The energy-independent STIX grid calculation used before the calibrated model."""
+    layers = []
+    for grid in (front, rear):
+        orient = grid["o"] * u.deg
+        # Preserve the historical projection, including the signed Ty term.
+        flare_dist = np.abs(flare_tx * np.cos(orient)) + flare_ty * np.sin(orient)
+        shadow_width = grid["thick"] * np.tan(flare_dist)
+        layers.append((grid["slit"] - shadow_width) / grid["p"])
+
+    transmission = np.ones(32)
+    sc = np.asarray(front["sc"])
+    use = ~np.isin(sc - 1, FINEST_ALL_0)
+    transmission[sc[use] - 1] = (layers[0] * layers[1])[use]
+    return transmission

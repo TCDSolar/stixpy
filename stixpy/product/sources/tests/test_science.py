@@ -423,34 +423,3 @@ def test_align_rcr_rejects_invalid_states(states):
     with pytest.raises(ValueError, match="one integer state"):
         product.align_rcr(rcr=states)
     np.testing.assert_array_equal(product.rcr_shifted, [0, 1])
-
-
-@pytest.mark.parametrize(
-    "get_data_kwargs, kwargs, error, match",
-    [
-        ({"livetime_correction": False}, {}, ValueError, "needs data with the livetime correction"),
-        (
-            {"livetime_correction": False},
-            {"flare_location": {"stx": None, "hpc": None}},
-            TypeError,
-            "flare_location must be a SkyCoord",
-        ),
-    ],
-)
-def test_to_spectrum_errors(cpd_partial, get_data_kwargs, kwargs, error, match):
-    to_spectrum = pytest.importorskip("stixpy.spectroscopy").to_spectrum
-    data = cpd_partial.get_data(elut_correction=False, **get_data_kwargs)
-    with pytest.raises(error, match=match):
-        to_spectrum(data, **kwargs)
-
-
-def test_spectroscopy_not_installed(monkeypatch):
-    import importlib
-    import sys
-
-    # a None entry makes the import fail, as if sunkit-spex were not installed
-    for name in [name for name in sys.modules if name.split(".")[0] == "sunkit_spex"] + ["sunkit_spex"]:
-        monkeypatch.setitem(sys.modules, name, None)
-    monkeypatch.delitem(sys.modules, "stixpy.spectroscopy", raising=False)
-    with pytest.raises(ImportError, match=r"stixpy\[spectroscopy\]"):
-        importlib.import_module("stixpy.spectroscopy")

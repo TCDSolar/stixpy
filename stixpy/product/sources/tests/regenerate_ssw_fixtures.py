@@ -28,8 +28,8 @@ DATA = Path(__file__).resolve().parent / "data"
 def regenerate():
     import hissw
 
-    from stixpy.product.sources.tests import test_science_sunkit_spex_1dspec as pixel
-    from stixpy.product.sources.tests import test_science_sunkit_spex_1dspec_spec as spectrogram
+    from stixpy.tests import test_spectroscopy_pixel as pixel
+    from stixpy.tests import test_spectroscopy_spectrogram as spectrogram
 
     repo = os.environ["STIX_GSW_REPO"]
     revision = subprocess.check_output(["git", "-C", repo, "rev-parse", "v0.6.2^{commit}"], text=True).strip()

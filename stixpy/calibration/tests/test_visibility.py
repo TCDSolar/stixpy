@@ -162,7 +162,8 @@ def test_create_meta_pixels_timebins(flare_cpd):
 
 
 @pytest.mark.remote_data
-def test_create_meta_pixels_shadow(flare_cpd):
+@pytest.mark.parametrize("grid_model", ["calibrated", "geometric"])
+def test_create_meta_pixels_shadow(flare_cpd, grid_model):
     energy_range = [6, 12] * u.keV
     time_range = [flare_cpd.times[0], flare_cpd.times[2]]
     flare_location = SkyCoord(0 * u.arcsec, 0 * u.arcsec, frame=STIXImaging)
@@ -172,17 +173,17 @@ def test_create_meta_pixels_shadow(flare_cpd):
         energy_range=energy_range,
         flare_location=flare_location,
         no_shadowing=False,
+        grid_model=grid_model,
     )
     unshadowed = create_meta_pixels(
         flare_cpd, time_range=time_range, energy_range=energy_range, flare_location=flare_location, no_shadowing=True
     )
     # Grid transmission evaluated at the 10-15 keV calibration energy and CFL/BKG untouched
     imaging = np.isin(np.arange(32), [8, 9], invert=True)
-    transmission = get_grid_transmission(12.5 * u.keV, np.arange(32)[imaging], flare_location)[0]
-    assert_quantity_allclose(
-        shadowed["abcd_rate_kev"][imaging], unshadowed["abcd_rate_kev"][imaging] / transmission.reshape(-1, 1) / 4
-    )
-    assert_quantity_allclose(shadowed["abcd_rate_kev"][~imaging], unshadowed["abcd_rate_kev"][~imaging])
+    transmission = get_grid_transmission(12.5 * u.keV, np.arange(32)[imaging], flare_location, model=grid_model)[0]
+    for field in ("abcd_rate_kev", "abcd_rate_error_kev_cm"):
+        assert_quantity_allclose(shadowed[field][imaging], unshadowed[field][imaging] / transmission.reshape(-1, 1) / 4)
+        assert_quantity_allclose(shadowed[field][~imaging], unshadowed[field][~imaging])
 
 
 @pytest.mark.parametrize(

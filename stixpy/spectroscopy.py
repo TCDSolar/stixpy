@@ -28,7 +28,7 @@ from stixpy.coordinates.utils import get_heliocentric_angle
 __all__ = ["to_spectrum"]
 
 
-def to_spectrum(data, *, flare_location=None, systematic_error=False, srm_e_min=3.5 * u.keV):
+def to_spectrum(data, *, flare_location=None, systematic_error=False, srm_e_min=3.5 * u.keV, grid_model="calibrated"):
     """
     Turn selected data into `sunkit_spex` spectra, with their spectral response matrices.
 
@@ -68,6 +68,10 @@ def to_spectrum(data, *, flare_location=None, systematic_error=False, srm_e_min=
     srm_e_min : astropy.units.Quantity, float, bool or None, optional
         Lower photon energy limit of the spectral response matrix. A float is taken as keV, True means 3.5 keV and
         False means None. Default 3.5 keV.
+    grid_model : {'calibrated', 'geometric'}, optional
+        Grid transmission model for the response, passed to
+        `~stixpy.calibration.srm.get_srm`. 'geometric' restores the previous
+        energy-independent calculation. Default 'calibrated'.
 
     Returns
     -------
@@ -120,7 +124,13 @@ def to_spectrum(data, *, flare_location=None, systematic_error=False, srm_e_min=
         rcr = int(data.rcr[t])
         if (d, rcr) not in srms:
             srms[d, rcr] = get_srm(
-                count_edges * u.keV, detectors, pixels, rcr, flare_location=flare_location_stx, ph_energy_min=srm_e_min
+                count_edges * u.keV,
+                detectors,
+                pixels,
+                rcr,
+                flare_location=flare_location_stx,
+                ph_energy_min=srm_e_min,
+                grid_model=grid_model,
             )
         srm = srms[d, rcr]
         duration = data.t_norm[t, 0, 0, 0]

@@ -134,6 +134,8 @@ def create_meta_pixels(
     flare_location: SkyCoord | None = None,
     pixels: str = "top+bot",
     no_shadowing: bool = False,
+    *,
+    grid_model="calibrated",
 ):
     r"""
     Create meta-pixels by summing data with in given time and energy range.
@@ -153,6 +155,10 @@ def create_meta_pixels(
         Allowed values are 'all', 'big' (default), 'small', 'top', 'bottom'.
     no_shadowing : bool optional
         If set to True turn grid shadowing correction off
+    grid_model : {'calibrated', 'geometric'}, optional
+        Grid transmission model, passed to `~stixpy.calibration.grid.get_grid_transmission`.
+        'geometric' restores the previous energy-independent calculation.
+        Ignored if `no_shadowing` is True. Default 'calibrated'.
     Returns
     -------
     `dict`
@@ -231,11 +237,13 @@ def create_meta_pixels(
         if not isinstance(flare_location.frame, STIXImaging) and flare_location.obstime != time_range.center:
             roll, solo_heeq, stix_pointing = get_hpc_info(time_range.start, time_range.end)
             flare_location = flare_location.transform_to(STIXImaging(obstime=time_range.center, observer=solo_heeq))
-        # Use the energy independent transmission, evaluated at the 10-15 keV calibration energy, as STIX-GSW does
-        # for imaging (stx_subc_transmission with /simple_transm). CFL and BKG (detectors 8, 9) have no imaging
-        # grids, so are not corrected.
+        # Evaluate the calibrated model at 10-15 keV, as STIX-GSW does for imaging
+        # (stx_subc_transmission with /simple_transm). The geometric model ignores photon energy.
+        # CFL and BKG (detectors 8, 9) have no imaging grids, so are not corrected.
         imaging = np.isin(np.arange(32), [8, 9], invert=True)
-        grid_shadowing = get_grid_transmission(12.5 * u.keV, np.arange(32)[imaging], flare_location)[0]
+        grid_shadowing = get_grid_transmission(12.5 * u.keV, np.arange(32)[imaging], flare_location, model=grid_model)[
+            0
+        ]
         # Normalise to the nominal transmission of two grids with 50% open area 0.5*0.5 = 0.25
         ct_summed[imaging] = ct_summed[imaging] / grid_shadowing.reshape(-1, 1) / 4
         ct_error_summed[imaging] = ct_error_summed[imaging] / grid_shadowing.reshape(-1, 1) / 4

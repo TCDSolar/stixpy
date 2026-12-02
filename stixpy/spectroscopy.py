@@ -191,7 +191,7 @@ def _flare_location_stix(time_range, flare_location):
     if flare_location.obstime is not None:
         stix_frame = STIXImaging(obstime=flare_location.obstime)
     else:
-        stix_frame = STIXImaging(obstime=time_range.start, obstime_end=time_range.end)
+        stix_frame = STIXImaging(obstime=time_range.center)
     # transform the frame, not the SkyCoord, so the input's observer is not carried over to the STIX frame
     return SkyCoord(flare_location.frame.transform_to(stix_frame))
 
@@ -201,8 +201,7 @@ def _flare_angle(flare_location_stx):
     Compute the heliocentric angle of the flare as seen from Solar Orbiter.
 
     The STIX coordinate is transformed to helioprojective coordinates with Solar Orbiter as the observer. The
-    spacecraft position and the observation time both come from the coordinate's STIX frame: the middle of
-    ``obstime``-``obstime_end``, or ``obstime`` alone.
+    spacecraft position and the observation time both come from the ``obstime`` of the coordinate's STIX frame.
 
     Parameters
     ----------
@@ -215,8 +214,7 @@ def _flare_angle(flare_location_stx):
         The angle returned by `~stixpy.coordinates.utils.get_heliocentric_angle`, NaN deg (with a warning) if the
         flare is off the limb.
     """
-    frame = flare_location_stx.frame
-    obstime = frame.obstime if frame.obstime_end is None else frame.obstime + (frame.obstime_end - frame.obstime) / 2
+    obstime = flare_location_stx.obstime
     # with no observer given, the STIX to helioprojective transform uses Solar Orbiter's position at obstime; the
     # frame is transformed, not the SkyCoord, so no other observer is carried over from it
     flare_hpc = SkyCoord(flare_location_stx.frame.transform_to(Helioprojective(obstime=obstime)))

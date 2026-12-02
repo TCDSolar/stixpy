@@ -444,6 +444,26 @@ def test_to_spectrum_errors(cpd_partial, get_data_kwargs, kwargs, error, match):
         to_spectrum(data, **kwargs)
 
 
+def test_to_spectrum_geometric_grid_model(cpd_partial):
+    to_spectrum = pytest.importorskip("stixpy.spectroscopy").to_spectrum
+    from stixpy.calibration.srm import get_srm
+
+    # Put the synthetic channels on the DRM grid and supply triggers for the livetime correction.
+    cpd_partial.energies["e_low"] += 3 * u.keV
+    cpd_partial.energies["e_high"] += 3 * u.keV
+    cpd_partial.data["triggers"] = np.full((3, 16), 1000.0)
+    cpd_partial.data["triggers_comp_err"] = np.zeros((3, 16))
+    data = cpd_partial.get_data(detector_indices=[0], sum_all_times=True, elut_correction=False)
+    geometric = to_spectrum(data, grid_model="geometric")
+    calibrated = to_spectrum(data)
+    expected = get_srm([4, 5, 6, 7, 8] * u.keV, 0, np.flatnonzero(data.selection.pixels), 0, grid_model="geometric")
+    np.testing.assert_allclose(geometric.meta["srm"], expected.srm.value)
+    assert not np.allclose(geometric.meta["srm"], calibrated.meta["srm"])
+    np.testing.assert_array_equal(geometric.data, calibrated.data)
+    np.testing.assert_array_equal(geometric.uncertainty.array, calibrated.uncertainty.array)
+    assert geometric.meta["exposure_time"] == calibrated.meta["exposure_time"]
+
+
 def test_spectroscopy_not_installed(monkeypatch):
     import importlib
     import sys

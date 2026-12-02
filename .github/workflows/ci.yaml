@@ -94,7 +94,7 @@ jobs:
 
   online:
     if: "!startsWith(github.event.ref, 'refs/tags/v')"
-    needs: [docs]
+    needs: [core]
     uses: OpenAstronomy/github-actions-workflows/.github/workflows/tox.yml@22ddf09dfabb443adddfb9f861b7d41a787d6b1a  # v3.0.3
     permissions:
       id-token: write
@@ -123,7 +123,7 @@ jobs:
     uses: OpenAstronomy/github-actions-workflows/.github/workflows/publish_pure_python.yml@22ddf09dfabb443adddfb9f861b7d41a787d6b1a  # v3.0.3
     with:
       python-version: '3.13'
-      test_extras: 'tests'
+      test_extras: 'tests,spectroscopy'
       test_command: 'pytest -p no:warnings --doctest-rst --pyargs stixpy'
       submodules: true
       save_artifacts: true

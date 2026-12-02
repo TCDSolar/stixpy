@@ -13,7 +13,7 @@ from astropy.units import Quantity
 from sunpy.coordinates import HeliographicStonyhurst
 from sunpy.time import TimeRange
 
-from stixpy.calibration.energy import get_elut
+from stixpy.calibration.elut import get_elut_correction
 from stixpy.calibration.grid import get_grid_transmission
 from stixpy.calibration.livetime import get_livetime_fraction
 from stixpy.config.instrument import STIX_INSTRUMENT, _get_uv_points_data
@@ -134,6 +134,8 @@ def create_meta_pixels(
     flare_location: SkyCoord | None = None,
     pixels: str = "top+bot",
     no_shadowing: bool = False,
+    *,
+    grid_model="calibrated",
 ):
     r"""
     Create meta-pixels by summing data with in given time and energy range.
@@ -153,6 +155,10 @@ def create_meta_pixels(
         Allowed values are 'all', 'big' (default), 'small', 'top', 'bottom'.
     no_shadowing : bool optional
         If set to True turn grid shadowing correction off
+    grid_model : {'calibrated', 'geometric'}, optional
+        Grid transmission model, passed to `~stixpy.calibration.grid.get_grid_transmission`.
+        'geometric' restores the previous energy-independent calculation.
+        Ignored if `no_shadowing` is True. Default 'calibrated'.
     Returns
     -------
     `dict`
@@ -202,7 +208,8 @@ def create_meta_pixels(
 
     pixel_data.data["livefrac"] = livefrac
 
-    e_cor_high, e_cor_low = get_elut_correction(e_ind, pixel_data)
+    elut_correction = get_elut_correction(e_ind, pixel_data)
+    e_cor_high, e_cor_low = elut_correction.e_cor_high, elut_correction.e_cor_low
 
     # Get counts and other data.
     idx_pix = _PIXEL_SLICES.get(pixels.lower(), None)
@@ -222,16 +229,25 @@ def create_meta_pixels(
     ct_summed = ct.sum(axis=(0, 3))  # .astype(float)
     ct_error_summed = np.sqrt(np.sum(ct_error**2, axis=(0, 3)))
 
+    if flare_location is not None and not isinstance(flare_location, SkyCoord):
+        raise ValueError("flare_location must be a SkyCoord object.")
     if not no_shadowing:
-        if flare_location is None or not isinstance(flare_location, SkyCoord):
+        if flare_location is None:
             raise ValueError("flare_location must be a SkyCoord object if using grid shadowing correction.")
         if not isinstance(flare_location.frame, STIXImaging) and flare_location.obstime != time_range.center:
             roll, solo_heeq, stix_pointing = get_hpc_info(time_range.center)
             solo_coord = HeliographicStonyhurst(solo_heeq, representation_type="cartesian", obstime=time_range.center)
             flare_location = flare_location.transform_to(STIXImaging(obstime=time_range.center, observer=solo_coord))
-        grid_shadowing = get_grid_transmission(flare_location)
-        ct_summed = ct_summed / grid_shadowing.reshape(-1, 1) / 4  # transmission grid ~ 0.5*0.5 = .25
-        ct_error_summed = ct_error_summed / grid_shadowing.reshape(-1, 1) / 4
+        # Evaluate the calibrated model at 10-15 keV, as STIX-GSW does for imaging
+        # (stx_subc_transmission with /simple_transm). The geometric model ignores photon energy.
+        # CFL and BKG (detectors 8, 9) have no imaging grids, so are not corrected.
+        imaging = np.isin(np.arange(32), [8, 9], invert=True)
+        grid_shadowing = get_grid_transmission(12.5 * u.keV, np.arange(32)[imaging], flare_location, model=grid_model)[
+            0
+        ]
+        # Normalise to the nominal transmission of two grids with 50% open area 0.5*0.5 = 0.25
+        ct_summed[imaging] = ct_summed[imaging] / grid_shadowing.reshape(-1, 1) / 4
+        ct_error_summed[imaging] = ct_error_summed[imaging] / grid_shadowing.reshape(-1, 1) / 4
 
     abcd_counts = ct_summed.reshape(ct_summed.shape[0], -1, 4).sum(axis=1)
     abcd_count_errors = np.sqrt((ct_error_summed.reshape(ct_error_summed.shape[0], -1, 4) ** 2).sum(axis=1))
@@ -257,42 +273,6 @@ def create_meta_pixels(
     }
 
     return meta_pixels
-
-
-def get_elut_correction(e_ind, pixel_data):
-    r"""
-    Get ELUT correction factors
-
-    Only correct the low and high energy edges as internal bins are contiguous.
-
-    Parameters
-    ----------
-    e_ind : `np.ndarray`
-        Energy channel indices
-    pixel_data : `~stixpy.products.sources.CompressedPixelData`
-        Pixel data
-
-    Returns
-    -------
-
-    """
-    energy_mask = pixel_data.energy_masks.energy_mask.astype(bool)
-    elut = get_elut(pixel_data.time_range.center)
-    ebin_edges_low = np.zeros((32, 12, 32), dtype=float)
-    ebin_edges_low[..., 1:] = elut.e_actual
-    ebin_edges_low = ebin_edges_low[..., energy_mask]
-    ebin_edges_high = np.zeros((32, 12, 32), dtype=float)
-    ebin_edges_high[..., 0:-1] = elut.e_actual
-    ebin_edges_high[..., -1] = np.nan
-    ebin_edges_high = ebin_edges_high[..., energy_mask]
-    ebin_widths = ebin_edges_high - ebin_edges_low
-    ebin_sci_edges_low = elut.e[..., 0:-1].value
-    ebin_sci_edges_low = ebin_sci_edges_low[..., energy_mask]
-    ebin_sci_edges_high = elut.e[..., 1:].value
-    ebin_sci_edges_high = ebin_sci_edges_high[..., energy_mask]
-    e_cor_low = (ebin_edges_high[..., e_ind[0]] - ebin_sci_edges_low[..., e_ind[0]]) / ebin_widths[..., e_ind[0]]
-    e_cor_high = (ebin_sci_edges_high[..., e_ind[-1]] - ebin_edges_low[..., e_ind[-1]]) / ebin_widths[..., e_ind[-1]]
-    return e_cor_high, e_cor_low
 
 
 def create_visibility(meta_pixels):

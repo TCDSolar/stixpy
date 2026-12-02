@@ -1,5 +1,7 @@
+from dataclasses import dataclass, replace
 from itertools import product
 from pathlib import Path
+from typing import NamedTuple
 
 import numpy as np
 from matplotlib import pyplot as plt
@@ -10,16 +12,34 @@ from matplotlib.widgets import Slider
 import astropy.units as u
 from astropy.table import QTable, vstack
 from astropy.time import Time
+from astropy.utils.masked import Masked
 from astropy.visualization import quantity_support
 
 from sunpy.time.timerange import TimeRange
 from sunpy.util import deprecated
 
+from stixpy.calibration.elut import get_elut
 from stixpy.io.readers import read_subc_params
 from stixpy.product.product import L1Product
+from stixpy.product.sources._background import _bkg_check, _bkg_selection, _restrict, _used
+from stixpy.product.sources._corrections import _add_livetime, _apply_elut, _elut_factor, _livefrac, _livetime_groups
+from stixpy.product.sources._countdata import ERROR_MODELS, _load, _select, _select_times
+from stixpy.product.sources._selection import (
+    DETECTOR,
+    PIXEL,
+    _energy_indices_format,
+    _energy_positions,
+    _indices_check,
+    _on_indices,
+    _time_indices_format,
+)
+from stixpy.visualisation.plotters import PixelPlotter
 
 __all__ = [
     "ScienceData",
+    "SelectedData",
+    "DataSelection",
+    "subtract_background",
     "RawPixelData",
     "CompressedPixelData",
     "SummedCompressedPixelData",
@@ -35,7 +55,6 @@ __all__ = [
     "EnergyEdgeMasks",
 ]
 
-from stixpy.visualisation.plotters import PixelPlotter
 
 quantity_support()
 
@@ -43,6 +62,211 @@ quantity_support()
 SubCollimatorConfig = read_subc_params(
     Path(__file__).parent.parent.parent / "config" / "data" / "detector" / "stx_subc_params.csv"
 )
+
+
+def _selected_active(
+    product, detector_indices, pixel_indices, time_indices, sum_all_times, livetime_correction, sum_detectors=False
+):
+    """Track which detector and pixel positions contribute to each selected time bin."""
+    if product.data["counts"].ndim < 4 or product.pixel_masks.masks.ndim != 2:
+        return None
+
+    n_times = len(product.times)
+    detectors_on = np.zeros((n_times, 32), dtype=bool)
+    pixels_on = np.zeros((n_times, 12), dtype=bool)
+    for mask, rows in zip(product.detector_masks.masks, product.detector_masks.indices):
+        detectors_on[rows] = mask
+    for mask, rows in zip(product.pixel_masks.masks, product.pixel_masks.indices):
+        pixels_on[rows] = mask
+    active = detectors_on[:, :, np.newaxis] & pixels_on[:, np.newaxis, :]
+
+    if pixel_indices is not None:
+        pixels = np.asarray(pixel_indices)
+        if pixels.ndim == 1:
+            active = active[:, :, pixels]
+        else:
+            active = np.concatenate(
+                [np.any(active[:, :, lo : hi + 1], axis=2, keepdims=True) for lo, hi in pixels], axis=2
+            )
+    if livetime_correction:
+        active = np.any(active, axis=2, keepdims=True)
+
+    if detector_indices is not None:
+        detectors = np.asarray(detector_indices)
+        if detectors.ndim == 1:
+            active = active[:, detectors]
+        else:
+            active = np.concatenate(
+                [np.any(active[:, lo : hi + 1], axis=1, keepdims=True) for lo, hi in detectors], axis=1
+            )
+    if sum_detectors:
+        active = np.any(active, axis=1, keepdims=True)
+
+    if time_indices is not None:
+        times = np.asarray(time_indices)
+        if times.ndim == 1:
+            active = active[times]
+        else:
+            active = np.concatenate([np.any(active[lo : hi + 1], axis=0, keepdims=True) for lo, hi in times], axis=0)
+    if sum_all_times and active.shape[0] > 1:
+        active = np.any(active, axis=0, keepdims=True)
+    return active
+
+
+@dataclass(frozen=True, eq=False)
+class DataSelection:
+    """
+    The selection `ScienceData.get_data` made, resolved against the product, kept in `SelectedData.selection`.
+
+    `subtract_background` applies it to the background product, and `stixpy.spectroscopy.to_spectrum` builds the
+    response matrix from it, so both use exactly the detectors, pixels and energies of the counts.
+    """
+
+    detector_indices: np.ndarray | None
+    """Detector selection as applied: flat indices or [start, end] pairs, or None to keep every detector position."""
+    pixel_indices: np.ndarray | None
+    """Pixel selection as applied, like `detector_indices`."""
+    checked_detectors: np.ndarray | None
+    """The selected detectors that are on, flat or [start, end] pairs. None for a spectrogram."""
+    checked_pixels: np.ndarray | None
+    """The selected pixels that are on, flat or [start, end] pairs. None for a spectrogram."""
+    detectors: np.ndarray
+    """Shape (detector, 32): True for the detectors summed into each position on the detector axis of the counts."""
+    pixels: np.ndarray
+    """Shape (12,): True for the pixels the counts hold."""
+    sum_detectors: bool
+    """Whether the detectors were summed into one."""
+    livetime_correction: bool
+    """Whether the livetime correction was applied."""
+    elut_correction: bool
+    """Whether the ELUT correction was applied (never for a spectrogram)."""
+    ssw_compatible: bool
+    """Use SSW conventions for spectrogram livetime and STIX-GSW v0.6.2 detector uncertainties."""
+    error_model: str
+    """The error model, "ssw" or "correlated"."""
+    spectrogram: bool
+    """Whether the product is a spectrogram, summed on board over `detectors` and `pixels`."""
+    summed_pixels: bool
+    """Whether the product holds pixels summed on board (sci-xray-scpd)."""
+    elut_file: str | None
+    """The ELUT file of the ELUT correction, or None without it."""
+    distance: u.Quantity | None
+    """Distance of Solar Orbiter from the Sun, or None if the product has no ``DSUN_OBS``."""
+    time_range: TimeRange
+    """Time range of the product."""
+
+
+class SelectedData(NamedTuple):
+    r"""
+    The data selected by `ScienceData.get_data`.
+
+    Returned uncertainties are per bin. Summing them in quadrature outside this API ignores covariance between
+    bins that share a trigger counter.
+
+    Access the fields by name, e.g. ``data.counts``. Fields may be added in later versions, so code that unpacks
+    every field by position may break.
+    """
+
+    counts: u.Quantity
+    """Counts, shape ``(time, detector, pixel, energy)``, normalised as requested by ``vtype``."""
+    counts_err: u.Quantity
+    """1-sigma uncertainty of `counts`, same shape and unit, including the livetime uncertainty when corrected."""
+    t_norm: u.Quantity
+    """Duration of each time bin in seconds, shape ``(time, 1, 1, 1)``."""
+    e_norm: u.Quantity
+    """Width of each energy bin in keV, shape ``(1, 1, 1, energy)``."""
+    livefrac: np.ndarray | None
+    """Livetime fraction, shape ``(time, detector, 1, 1)``, or None without the livetime correction."""
+    livefrac_error: u.Quantity | None
+    """Livetime uncertainty in counts, already included in `counts_err`, or None without the livetime correction.
+    With ``error_model="ssw"`` it is not normalised by ``vtype``."""
+    elut_cor_fac: np.ndarray | None
+    """ELUT correction factor applied to the counts, broadcastable against them, or None without the ELUT
+    correction."""
+    times: Time
+    """Centre of each time bin."""
+    energies: QTable
+    """Energy table with ``e_low`` and ``e_high`` columns, one row per energy bin."""
+    rcr: np.ndarray
+    """RCR (attenuator) state of each time bin, aligned to the jumps in the counts as STIX-GSW does."""
+    vtype: str
+    """Normalisation of `counts`: 'c', 'cr' or 'dcr' (see `ScienceData.get_data`)."""
+    selection: DataSelection
+    """The selection the data were made with."""
+
+    ssw_spectrogram_variance: np.ndarray | None = None
+    """Coefficients of the extra SSW spectrogram livetime variance in count space."""
+
+    ssw_spectrogram_bins: tuple[np.ndarray, ...] | None = None
+    """Original spectrogram bins retained to apply SSW's zero-residual rule before time aggregation."""
+
+    background_exposure_rss: u.Quantity | None = None
+    """Effective exposure for SSW-style background error propagation across time."""
+
+    @classmethod
+    def from_count_data(cls, data, vtype, selection):
+        """
+        Normalise selected count data as `vtype` asks.
+
+        Parameters
+        ----------
+        data : _CountData
+            The selected data.
+        vtype : {'c', 'cr', 'dcr'}
+            Counts, count rate in ct/s, or differential count rate in ct/(s keV). With a livetime fraction, the
+            rates are also divided by it.
+        selection : DataSelection
+            The selection the data were made with.
+
+        Returns
+        -------
+        SelectedData
+
+        Raises
+        ------
+        ValueError
+            If `vtype` is not 'c', 'cr' or 'dcr'.
+        """
+        e_norm = (data.energies["e_high"] - data.energies["e_low"])[np.newaxis, np.newaxis, np.newaxis, :]
+        t_norm = data.durations[:, np.newaxis, np.newaxis, np.newaxis].to(u.s)
+
+        livefrac = data.livefrac
+        if livefrac is not None:
+            livefrac = np.nanmean(livefrac, axis=PIXEL, keepdims=True)
+
+        if vtype == "c":
+            norm = 1
+        elif vtype == "cr":
+            norm = 1 / t_norm if livefrac is None else 1 / (t_norm * livefrac)
+        elif vtype == "dcr":
+            norm = 1 / (e_norm * t_norm) if livefrac is None else 1 / (e_norm * t_norm * livefrac)
+        else:
+            raise ValueError("vtype must be one of 'c', 'cr', 'dcr'.")
+
+        counts_err = data.total_err() * norm
+        if data.ssw_spectrogram_variance is not None:
+            extra = np.sqrt(data.ssw_spectrogram_variance[..., 0]) * u.ct * norm
+            counts_err = np.hypot(counts_err, extra)
+
+        return cls(
+            counts=data.counts * norm,
+            background_exposure_rss=data.background_exposure_rss,
+            counts_err=counts_err,
+            ssw_spectrogram_variance=data.ssw_spectrogram_variance,
+            ssw_spectrogram_bins=data.ssw_spectrogram_bins,
+            t_norm=t_norm,
+            e_norm=e_norm,
+            livefrac=livefrac,
+            livefrac_error=data.livefrac_err
+            if data.error_model == "ssw" or data.livefrac_err is None
+            else data.livefrac_err * norm,
+            elut_cor_fac=data.elut_cor_fac,
+            times=data.times,
+            energies=data.energies,
+            rcr=data.rcr,
+            vtype=vtype,
+            selection=selection,
+        )
 
 
 class PPrintMixin:
@@ -159,45 +383,55 @@ class SpectrogramPlotMixin:
         """
         Plot a spectrogram for the selected time and energies.
 
+        The data are not corrected for livetime or the ELUT.
+
         Parameters
         ----------
-        axes : optional `matplotlib.axes`
-            The axes the plot the spectrogram.
-        vtype : str
-           Type of value to return control the default normalisation:
-               * 'c' - count [c]
-               * 'cr' - count rate [c/s]
-               * 'dcr' - differential count rate [c/(s keV)]
-        time_indices : `list` or `numpy.ndarray`
-            If an 1xN array will be treated as mask if 2XN array will sum data between given
-            indices. For example `time_indices=[0, 2, 5]` would return only the first, third and
-            sixth times while `time_indices=[[0, 2],[3, 5]]` would sum the data between.
-        pixel_indices : `list` or `numpy.ndarray`
-            If an 1xN array will be treated as mask if 2XN array will sum data between given
-            indices. For example `pixel_indices=[0, 2, 5]` would return only the first, third and
-            sixth pixels while `pixel_indices=[[0, 2],[3, 5]]` would sum the data between.
-        detector_indices : `list` or `numpy.ndarray`
-            If an 1xN array will be treated as mask if 2XN array will sum data between given
-            indices. For example `detector_indices=[0, 2, 5]` would return only the first, third and
-            sixth detectors while `detector_indices=[[0, 2],[3, 5]]` would sum the data between.
-        energy_indices : `list` or `numpy.ndarray`
-            If an 1xN array will be treated as mask if 2XN array will sum data between given
-            indices. For example `energy_indices=[0, 2, 5]` would return only the first, third and
-            sixth times while `energy_indices=[[0, 2],[3, 5]]` would sum the data between.
-        **plot_kwargs : `dict`
-            Any additional arguments are passed to :meth:`~matplotlib.axes.Axes.pcolormesh`.
+        axes : matplotlib.axes.Axes, optional
+            Axes to plot on. A new figure is created if None.
+        vtype : {'c', 'cr', 'dcr'}, optional
+            Normalisation of the plotted values: counts ('c'), count rate in ct/s
+            ('cr'), or differential count rate in ct/(s keV) ('dcr', default).
+        time_indices : list, numpy.ndarray, str or astropy.time.Time, optional
+            Flat indices keep those time bins and [start, end] pairs sum each range,
+            e.g. ``[0, 2, 5]`` or ``[[0, 2], [3, 5]]``. Times are also accepted; see
+            `ScienceData.get_data`.
+        pixel_indices : list or numpy.ndarray, optional
+            A single pixel, e.g. ``[4]``, or one [start, end] range to sum, e.g.
+            ``[[0, 11]]``. Default "all" sums every pixel. Can not be used with a
+            spectrogram product.
+        detector_indices : list or numpy.ndarray, optional
+            A single detector, e.g. ``[5]``, or one [start, end] range to sum, e.g.
+            ``[[0, 31]]``. Default "all" sums every detector. Can not be used with a
+            spectrogram product.
+        energy_indices : list, numpy.ndarray or astropy.units.Quantity, optional
+            Flat indices keep those energy bins (rows of the energy table) and
+            [start, end] pairs sum each range. Energies can also be given in keV,
+            e.g. ``[[6, 10], [25, 100]] * u.keV``; each range takes the bins whose
+            centres lie inside it.
+        **plot_kwargs
+            Passed to :meth:`~matplotlib.axes.Axes.pcolormesh`.
 
         Returns
         -------
-        `matplotlib.axes`
+        matplotlib.axes.Axes
+
+        Raises
+        ------
+        ValueError
+            If more than one detector or pixel (or more than one range of them) is
+            selected, or if detector or pixel indices are given for a spectrogram
+            product.
 
         Notes
         -----
         The units of the plotted data are determined by the `vtype` parameter:
+
         - 'c': counts
         - 'cr': counts per second
         - 'dcr': counts per second per keV
         """
+
         if axes is None:
             fig, axes = plt.subplots()
 
@@ -210,8 +444,8 @@ class SpectrogramPlotMixin:
             pid = None
             did = None
         else:
-            if detector_indices == "all":
-                did = [[0, 31]]
+            if isinstance(detector_indices, str) and detector_indices == "all":
+                did = None  # every detector that is switched on, summed below
             else:
                 det_idx_arr = np.array(detector_indices)
                 if det_idx_arr.ndim == 1 and det_idx_arr.size != 1:
@@ -223,8 +457,8 @@ class SpectrogramPlotMixin:
                     raise ValueError("Spectrogram plots can only one sum detector or summed over a number of detectors")
                 did = detector_indices
 
-            if pixel_indices == "all":
-                pid = [[0, 11]]
+            if isinstance(pixel_indices, str) and pixel_indices == "all":
+                pid = None  # every pixel that is switched on, summed below
             else:
                 pix_idx_arr = np.array(pixel_indices)
                 if pix_idx_arr.ndim == 1 and pix_idx_arr.size != 1:
@@ -236,23 +470,27 @@ class SpectrogramPlotMixin:
                     raise ValueError("Spectrogram plots can only one sum detector or summed over a number of detectors")
                 pid = pixel_indices
 
-        counts, errors, times, timedeltas, energies = self.get_data(
+        data = self.get_data(
             vtype=vtype,
             detector_indices=did,
             pixel_indices=pid,
             time_indices=time_indices,
             energy_indices=energy_indices,
+            livetime_correction=False,
+            elut_correction=False,
         )
-        timedeltas = timedeltas.to(u.s)
+        times, energies = data.times, data.energies
+        timedeltas = data.t_norm.to(u.s).reshape(-1)
 
+        # get_data has already removed the 0 keV bottom and open top energy bins
         e_edges = np.hstack([energies["e_low"], energies["e_high"][-1]]).value
-        t_edges = Time(
-            np.concatenate([times - timedeltas.reshape(-1) / 2, times[-1] + timedeltas.reshape(-1)[-1:] / 2])
-        )
+        t_edges = Time(np.concatenate([times - timedeltas / 2, times[-1] + timedeltas[-1:] / 2]))
+
+        counts = np.nansum(data.counts, axis=(1, 2), keepdims=True)  # one summed spectrogram
 
         pcolor_kwargs = {"norm": LogNorm(), "shading": "flat"}
         pcolor_kwargs.update(plot_kwargs)
-        im = axes.pcolormesh(t_edges.datetime, e_edges[1:-1], counts[:, 0, 0, 1:-1].T.value, **pcolor_kwargs)  # noqa
+        im = axes.pcolormesh(t_edges.datetime, e_edges, counts[:, 0, 0, :].T.value, **pcolor_kwargs)
 
         # axes.colorbar(im).set_label(format(counts.unit))
         axes.xaxis_date()
@@ -328,19 +566,29 @@ class TimesSeriesPlotMixin:
         if axes is None:
             fig, axes = plt.subplots()
 
-        if detector_indices == "all":
-            detector_indices = [[0, 31]]
+        # "all" is every detector / pixel that is switched on, summed after get_data
+        sum_detectors = isinstance(detector_indices, str) and detector_indices == "all"
+        sum_pixels = isinstance(pixel_indices, str) and pixel_indices == "all"
+        if sum_detectors:
+            detector_indices = None
+        if sum_pixels:
+            pixel_indices = None
 
-        if pixel_indices == "all":
-            pixel_indices = [[0, 11]]
-
-        counts, errors, times, timedeltas, energies = self.get_data(
+        data = self.get_data(
             vtype=vtype,
             detector_indices=detector_indices,
             pixel_indices=pixel_indices,
             time_indices=time_indices,
             energy_indices=energy_indices,
+            livetime_correction=False,
+            elut_correction=False,
         )
+        counts, errors, times, energies = data.counts, data.counts_err, data.times, data.energies
+
+        sum_axes = tuple(axis for axis, summed in ((1, sum_detectors), (2, sum_pixels)) if summed)
+        if sum_axes:
+            counts = np.sum(counts, axis=sum_axes, keepdims=True)
+            errors = np.sqrt(np.sum(errors**2, axis=sum_axes, keepdims=True))
 
         labels = [f"{el.value} - {eh.value} keV" for el, eh in energies["e_low", "e_high"]]
 
@@ -457,6 +705,85 @@ class ScienceData(L1Product):
         """
         return self.data["timedel"]
 
+    @property
+    def rcr_raw(self):
+        """
+        The rcr state
+        """
+        return self.data["rcr"]
+
+    @property
+    def rcr_shifted(self):
+        """
+        The RCR state of each time bin, aligned to the counts as STIX-GSW does, for the
+        settings last given to `align_rcr` (see `rcr_settings`).
+
+        Raises
+        ------
+        ValueError
+            If `align_rcr` has not been called yet.
+        """
+        if getattr(self, "_rcr_shifted", None) is None:
+            raise ValueError(
+                "rcr_shifted depends on the detector, pixel, livetime and ELUT "
+                "settings. Call align_rcr(...) with the settings you use first."
+            )
+        return self._rcr_shifted
+
+    @property
+    def rcr_settings(self):
+        """
+        The settings `rcr_shifted` was aligned with, as given to `align_rcr`, or None.
+        """
+        return getattr(self, "_rcr_settings", None)
+
+    def align_rcr(
+        self, *, rcr=None, detector_indices="top24", pixel_indices=None, livetime_correction=True, elut_correction=True
+    ):
+        """
+        Align the RCR state changes to the jumps in the counts as STIX-GSW does, for
+        these settings, and reuse the result in subsequent `get_data` selections.
+
+        Parameters
+        ----------
+        rcr : array_like, optional
+            Explicitly aligned integer states from 0 to 7, one per original time bin.
+            If omitted, calculate a fresh alignment from the counts.
+        detector_indices, pixel_indices, livetime_correction, elut_correction
+            As in `get_data`. The default detector selection is `"top24"`.
+
+        Returns
+        -------
+        numpy.ndarray
+            The aligned RCR state of each time bin, also kept as `rcr_shifted`.
+        """
+        settings = {
+            "detector_indices": detector_indices,
+            "pixel_indices": pixel_indices,
+            "livetime_correction": livetime_correction,
+            "elut_correction": elut_correction,
+        }
+        if rcr is not None:
+            aligned = np.asarray(rcr)
+            if (
+                aligned.shape != (len(self.times),)
+                or not np.issubdtype(aligned.dtype, np.integer)
+                or np.any((aligned < 0) | (aligned > 7))
+            ):
+                raise ValueError("rcr must contain one integer state from 0 to 7 per original time bin.")
+            aligned = aligned.copy()
+            settings = {"rcr": "user supplied"}
+        else:
+            previous = getattr(self, "_rcr_shifted", None)
+            self._rcr_shifted = None
+            try:
+                aligned = np.asarray(self.get_data(vtype="c", **settings).rcr)
+            finally:
+                self._rcr_shifted = previous
+        self._rcr_shifted = aligned
+        self._rcr_settings = settings
+        return self._rcr_shifted
+
     def get_data(
         self,
         *,
@@ -466,176 +793,213 @@ class ScienceData(L1Product):
         detector_indices=None,
         pixel_indices=None,
         sum_all_times=False,
+        sum_detectors=False,
+        livetime_correction=True,
+        elut_correction=True,
+        error_model=None,
+        ssw_compatible=False,
     ):
-        r"""
-        Return the counts, errors, times, durations and energies for selected data.
+        """
+        Return the selected data, with optional livetime and ELUT corrections.
 
-        Optionally summing in time and or energy.
+        Use `subtract_background` to subtract a background from the result, and
+        `stixpy.spectroscopy.to_spectrum` to turn it into `sunkit_spex` spectra.
 
         Parameters
         ----------
-        vtype : str
-            Type of value to return (vtype) controls the normalisation:
-                * 'c' - count [c]
-                * 'cr' - count rate [c/s]
-                * 'dcr' - differential count rate [c/(s keV)]
-        time_indices : `list` or `numpy.ndarray`
-            If an 1xN array will be treated as mask if 2XN array will sum data between given
-            indices. For example `time_indices=[0, 2, 5]` would return only the first, third and
-            sixth times while `time_indices=[[0, 2],[3, 5]]` would sum the data between.
-        energy_indices : `list` or `numpy.ndarray`
-            If an 1xN array will be treated as mask if 2XN array will sum data between given
-            indices. For example `energy_indices=[0, 2, 5]` would return only the first, third and
-            sixth times while `energy_indices=[[0, 2],[3, 5]]` would sum the data between.
-        detector_indices : `list` or `numpy.ndarray`
-            If an 1xN array will be treated as mask if 2XN array will sum data between given
-            indices. For example `detector_indices=[0, 2, 5]` would return only the first, third and
-            sixth detectors while `detector_indices=[[0, 2],[3, 5]]` would sum the data between.
-        pixel_indices : `list` or `numpy.ndarray`
-            If an 1xN array will be treated as mask if 2XN array will sum data between given
-            indices. For example `pixel_indices=[0, 2, 5]` would return only the first, third and
-            sixth pixels while `pixel_indices=[[0, 2],[3, 5]]` would sum the data between.
-        sum_all_times : `bool`
-            Flag to sum all give time intervals into one
+        vtype : {'c', 'cr', 'dcr'}, optional
+            Normalisation of the returned counts and uncertainties: counts ('c'),
+            count rate in ct/s ('cr'), or differential count rate in ct/(s keV)
+            ('dcr', default). With `livetime_correction`, the rates are also divided
+            by the livetime fraction.
+        time_indices : list, numpy.ndarray or astropy.time.Time, optional
+            Flat integer indices keep those time bins, and [start, end] integer
+            pairs sum each range. Flat strings or `~astropy.time.Time` select
+            the bin containing each instant; [start, end] pairs sum complete bins
+            within each range. Indices and times outside
+            the file raise a `ValueError`.
+        energy_indices : list, numpy.ndarray or astropy.units.Quantity, optional
+            Flat integer indices keep those energy bins, and [start, end] pairs sum
+            each range. Indices number the rows of the product's energy table
+            (`energies`), which only holds the bins in the energy mask. Flat
+            Quantity values select the bins containing them; [start, end] ranges,
+            such as ``[[4, 10], [15, 28]] * u.keV``, take bins whose centres lie
+            inside them.
+        detector_indices : list, numpy.ndarray or str, optional
+            Flat indices keep those detectors, and [start, end] pairs sum each
+            range. Two labels are accepted: "top24", the 24 imaging detectors used
+            for spectroscopy in STIX-GSW, and "bkg", the background detector
+            (index 9) with its small-aperture pixels [2, 5]. None (default) uses
+            every detector in the product. Ignored for spectrogram products.
+        pixel_indices : list or numpy.ndarray, optional
+            Flat indices keep those pixels, and [start, end] pairs sum each range.
+            None (default) uses every pixel in the product, or [2, 5] with
+            ``detector_indices="bkg"``. Ignored for spectrogram products.
+        sum_all_times : bool, optional
+            If True, sum the selected time bins into one. Default False.
+        sum_detectors : bool, optional
+            If True, sum the selected detectors (or detector ranges) into one, as
+            for a spectrum of several detectors. This also averages the ELUT factor
+            over all of them. Default False.
+        livetime_correction : bool, optional
+            Apply the livetime correction. Default True.
+        elut_correction : bool, optional
+            Apply the ELUT correction to pixel data. Default True. Spectrograms are
+            never ELUT corrected, see the Notes.
+        error_model : {'correlated', 'ssw'}, optional
+            How the uncertainties are combined. 'correlated' (default) adds each part as its correlations
+            need: the statistical uncertainty in quadrature everywhere, and the
+            livetime uncertainty linearly over the pixels and energies of a
+            detector and over the two detectors on one trigger counter, and in
+            quadrature between trigger counters and time bins. It also gives a time
+            range the summed duration of its bins rather than its span. See the
+            Notes. The 'ssw' model selects STIX-GSW v0.6.2 conventions.
+
+        ssw_compatible : bool, optional
+            Use analytic trigger uncertainty propagation and per-pixel quadrature for
+            pixel data, and truncate the nominal trigger count per counter for
+            spectrograms. Automatically selects ``error_model="ssw"``. Default False.
 
         Returns
         -------
-        `tuple`
-            Counts, errors, times, deltatimes,  energies
+        SelectedData
+            Named tuple with the selected ``counts`` and ``counts_err``
+            (normalised according to `vtype`), ``t_norm``, ``e_norm``,
+            ``livefrac``, ``livefrac_error``, ``elut_cor_fac``, ``times``,
+            ``energies``, ``rcr``, ``vtype`` and the ``selection`` made. Inactive
+            detector and pixel positions are masked in both quantities.
+            Access the fields by name, as more may be added.
 
+        Raises
+        ------
+        ValueError
+            If a selection is outside the file or the product's energy table, if a
+            detector label is not recognised, if ``detector_indices="bkg"`` is given
+            with pixels other than [2, 5], if a time range spans an RCR change, if
+            `vtype` is not 'c', 'cr' or 'dcr', or if `error_model` is not 'ssw'
+            or 'correlated'.
+
+        Notes
+        -----
+        The 0 keV bottom energy bin and the open top energy bin are never returned.
+
+        With `livetime_correction`, the livetime is corrected as in STIX-GSW: the
+        counts of each detector are scaled to the mean livetime fraction of the
+        detectors they are combined with (all selected detectors for flat indices,
+        each range for [start, end] pairs, every detector that is on for no
+        selection), the pixels are summed, so the pixel axis has length 1, and the
+        rates (`vtype` 'cr' and 'dcr') are divided by that livetime. With
+        ``vtype='c'`` the counts are not divided by the livetime. The livetime
+        uncertainty is added to ``counts_err``.
+
+        With `elut_correction`, each energy bin of pixel data is scaled by the
+        ratio of its science width to its calibrated (ELUT) width, averaged over
+        the selected detectors and pixels that are on (and over all selected
+        detectors with `sum_detectors`). Spectrograms are not corrected, as STIX-GSW
+        does not: averaged over the detectors and pixels summed on board, the
+        calibrated edges are within 0.01 keV of the science edges.
+
+        With ``error_model='ssw'`` the livetime uncertainty is added to
+        ``counts_err`` before the detectors and time bins are combined, and then
+        summed in quadrature like the statistical uncertainty, matching the v0.6.2 SSW convention. Time ranges use the sum of their bin durations, and
+        the ``livefrac_error`` returned is combined as an RMS over detectors.
+
+        With ``error_model='correlated'`` the livetime uncertainty is kept apart
+        until the end, and added to ``counts_err`` in quadrature only after every
+        combination. ``livefrac_error`` then holds the combined livetime
+        uncertainty, normalised like the counts.
         """
-        counts = self.data["counts"]
-        try:
-            counts_var = self.data["counts_comp_err"] ** 2
-        except KeyError:
-            counts_var = self.data["counts_comp_comp_err"] ** 2
-        shape = counts.shape
-        if len(shape) < 4:
-            counts = counts.reshape(shape[0], 1, 1, shape[-1])
-            counts_var = counts_var.reshape(shape[0], 1, 1, shape[-1])
+        if error_model is not None and error_model not in ERROR_MODELS:
+            raise ValueError(f"error_model must be one of {ERROR_MODELS}, not {error_model!r}.")
+        if ssw_compatible and error_model == "correlated":
+            raise ValueError('ssw_compatible=True requires error_model="ssw".')
+        ssw_compatible = ssw_compatible or error_model == "ssw"
+        error_model = "ssw" if ssw_compatible else "correlated"
 
-        energies = self.energies[:]
-        times = self.times
-
-        if detector_indices is not None:
-            detecor_indices = np.asarray(detector_indices)
-            if detecor_indices.ndim == 1:
-                detector_mask = np.full(32, False)
-                detector_mask[detecor_indices] = True
-                counts = counts[:, detector_mask, ...]
-                counts_var = counts_var[:, detector_mask, ...]
-            elif detecor_indices.ndim == 2:
-                counts = np.hstack(
-                    [np.sum(counts[:, dl : dh + 1, ...], axis=1, keepdims=True) for dl, dh in detecor_indices]
-                )
-
-                counts_var = np.concatenate(
-                    [np.sum(counts_var[:, dl : dh + 1, ...], axis=1, keepdims=True) for dl, dh in detecor_indices],
-                    axis=1,
-                )
-
-        if pixel_indices is not None:
-            pixel_indices = np.asarray(pixel_indices)
-            if pixel_indices.ndim == 1:
-                pixel_mask = np.full(12, False)
-                pixel_mask[pixel_indices] = True
-                num_pixels = counts.shape[2]
-                counts = counts[..., pixel_mask[:num_pixels], :]
-                counts_var = counts_var[..., pixel_mask[:num_pixels], :]
-            elif pixel_indices.ndim == 2:
-                counts = np.concatenate(
-                    [np.sum(counts[..., pl : ph + 1, :], axis=2, keepdims=True) for pl, ph in pixel_indices], axis=2
-                )
-
-                counts_var = np.concatenate(
-                    [np.sum(counts_var[..., pl : ph + 1, :], axis=2, keepdims=True) for pl, ph in pixel_indices], axis=2
-                )
-
-        e_norm = self.dE
-        if energy_indices is not None:
-            energy_indices = np.asarray(energy_indices)
-            if energy_indices.ndim == 1:
-                energy_mask = np.full(shape[-1], False)
-                energy_mask[energy_indices] = True
-                counts = counts[..., energy_mask]
-                counts_var = counts_var[..., energy_mask]
-                e_norm = self.dE[energy_mask]
-                energies = self.energies[energy_mask]
-            elif energy_indices.ndim == 2:
-                counts = np.concatenate(
-                    [np.sum(counts[..., el : eh + 1], axis=-1, keepdims=True) for el, eh in energy_indices], axis=-1
-                )
-
-                counts_var = np.concatenate(
-                    [np.sum(counts_var[..., el : eh + 1], axis=-1, keepdims=True) for el, eh in energy_indices], axis=-1
-                )
-
-                e_norm = np.hstack([(energies["e_high"][eh] - energies["e_low"][el]) for el, eh in energy_indices])
-
-                energies = np.atleast_2d(
-                    [
-                        (self._energies["e_low"][el].value, self._energies["e_high"][eh].value)
-                        for el, eh in energy_indices
-                    ]
-                )
-                energies = QTable(energies * u.keV, names=["e_low", "e_high"])
-
-        t_norm = self.data["timedel"]
+        energy_indices = _energy_indices_format(energy_indices, self.energies)
         if time_indices is not None:
-            time_indices = np.asarray(time_indices)
-            if time_indices.ndim == 1:
-                time_mask = np.full(times.shape, False)
-                time_mask[time_indices] = True
-                counts = counts[time_mask, ...]
-                counts_var = counts_var[time_mask, ...]
-                t_norm = self.data["timedel"][time_mask]
-                times = times[time_mask]
-                # dT = self.data['timedel'][time_mask]
-            elif time_indices.ndim == 2:
-                new_times = []
-                dt = []
-                for tl, th in time_indices:
-                    ts = times[tl] - self.data["timedel"][tl] * 0.5
-                    te = times[th] + self.data["timedel"][th] * 0.5
-                    td = te - ts
-                    tc = ts + (td * 0.5)
-                    dt.append(td.to("s"))
-                    new_times.append(tc)
-                dt = np.hstack(dt)
-                times = Time(new_times)
-                counts = np.vstack([np.sum(counts[tl : th + 1, ...], axis=0, keepdims=True) for tl, th in time_indices])
+            time_indices = _time_indices_format(time_indices, self.times, self.data["timedel"])
 
-                counts_var = np.vstack(
-                    [np.sum(counts_var[tl : th + 1, ...], axis=0, keepdims=True) for tl, th in time_indices]
+        # _indices_check fills in every detector and pixel that is on when none are given, but get_data has always
+        # kept the full axes then, so only take its result for selections that were made
+        bkg_label = isinstance(detector_indices, str) and detector_indices.lower() == "bkg"
+        checked_detectors, checked_pixels, energy_indices = _indices_check(
+            self, detector_indices, pixel_indices, energy_indices
+        )
+        if detector_indices is not None or sum_detectors:
+            detector_indices = checked_detectors  # a sum takes only the detectors that are on
+            if np.ndim(detector_indices) == 1:
+                detector_indices = list(dict.fromkeys(detector_indices))
+        if pixel_indices is not None or bkg_label:
+            pixel_indices = checked_pixels
+
+        is_spectrogram = self.data["counts"].ndim < 4
+        elut_correction = elut_correction and not is_spectrogram
+        selection = DataSelection(
+            detector_indices=None if is_spectrogram else detector_indices,
+            pixel_indices=None if is_spectrogram else pixel_indices,
+            checked_detectors=checked_detectors,
+            checked_pixels=checked_pixels,
+            detectors=None,
+            pixels=None,
+            sum_detectors=sum_detectors,
+            livetime_correction=livetime_correction,
+            elut_correction=elut_correction,
+            error_model=error_model,
+            ssw_compatible=ssw_compatible,
+            spectrogram=is_spectrogram,
+            summed_pixels=not is_spectrogram and np.ndim(self.pixel_masks.masks) != 2,
+            elut_file=get_elut(self.time_range.center).file if elut_correction else None,
+            distance=self.meta["DSUN_OBS"] * u.m if "DSUN_OBS" in self.meta else None,
+            time_range=self.time_range,
+        )
+
+        data = _selected_counts(self, selection, _energy_positions(energy_indices, self.energies))
+        if ssw_compatible and data.livefrac is not None:
+            exposure = data.durations[:, None, None, None].to(u.s) * np.nanmean(
+                data.livefrac, axis=PIXEL, keepdims=True
+            )
+            data = replace(data, background_exposure_rss=exposure)
+            if selection.spectrogram:
+                # IDL adds a second livetime term evaluated on the residual.
+                # Keep its quadratic coefficients through the time sum so
+                # subtract_background can evaluate it at the background rate.
+                counts = data.counts.to_value(u.ct)
+                extra = (data.livefrac_err * data.livefrac).to_value(u.ct)
+                # Relative livetime uncertainty remains defined when science counts are zero.
+                _, unit_error = _livefrac(
+                    self, np.ones_like(counts) * u.ct, selection.checked_pixels, ssw_compatible=True
                 )
-                t_norm = dt
-
-                if sum_all_times and len(new_times) > 1:
-                    counts = np.sum(counts, axis=0, keepdims=True)
-                    counts_var = np.sum(counts_var, axis=0, keepdims=True)
-                    t_norm = np.sum(dt)
-
-        t_norm = t_norm.to("s")
-
-        if e_norm.size != 1:
-            e_norm = e_norm.reshape(1, 1, 1, -1)
-
-        if t_norm.size != 1:
-            t_norm = t_norm.reshape(-1, 1, 1, 1).to("s")
-
-        if vtype == "c":
-            norm = 1
-        elif vtype == "cr":
-            norm = 1 / t_norm
-        elif vtype == "dcr":
-            norm = 1 / (e_norm * t_norm)
-        else:
-            raise ValueError("vtype must be one of 'c', 'cr', 'dcr'.")
-
-        counts_err = np.sqrt(counts * u.ct + counts_var) * norm
-        counts = counts * norm
-
-        return counts, counts_err, times, t_norm, energies
+                relative = unit_error.to_value(u.ct) * data.livefrac
+                slope = exposure.to_value(u.s) * relative
+                coefficients = np.stack((extra**2, extra * slope, slope**2), axis=-1)
+                original = np.stack(
+                    (
+                        counts,
+                        np.broadcast_to(exposure.to_value(u.s), counts.shape),
+                        data.counts_err.to_value(u.ct) ** 2,
+                        np.broadcast_to(relative, counts.shape),
+                    ),
+                    axis=-1,
+                )
+                data = replace(
+                    data,
+                    ssw_spectrogram_variance=coefficients,
+                    ssw_spectrogram_bins=tuple(original[i : i + 1] for i in range(len(original))),
+                )
+        data = _select_times(data, time_indices, sum_all_times)
+        selection = replace(selection, detectors=data.detectors, pixels=data.pixels.any(axis=0))
+        selected = SelectedData.from_count_data(data, vtype, selection)
+        active = _selected_active(
+            self, detector_indices, pixel_indices, time_indices, sum_all_times, livetime_correction, sum_detectors
+        )
+        if active is not None and not np.all(active):
+            mask = np.broadcast_to(~active[..., np.newaxis], selected.counts.shape)
+            selected = selected._replace(
+                counts=Masked(selected.counts, mask=mask),
+                counts_err=Masked(selected.counts_err, mask=mask),
+            )
+        return selected
 
     def concatenate(self, others):
         """
@@ -683,6 +1047,141 @@ class ScienceData(L1Product):
             f"    {self.pixel_masks}\n"
             f"    {self.energy_masks}"
         )
+
+
+def _selected_counts(product, selection, energy_positions, restrict=False):
+    """
+    Load a product and apply a selection and its corrections, before any time selection.
+
+    Parameters
+    ----------
+    product : ScienceData
+        The product to load.
+    selection : DataSelection
+        The selection; its `~DataSelection.detectors` and `~DataSelection.pixels` are only used with `restrict`.
+    energy_positions : numpy.ndarray or None
+        Energy selection as positions in the kept energy bins (see `_energy_positions`).
+    restrict : bool, optional
+        Keep only the detectors and pixels of the selection, for a background that may have more of them on.
+
+    Returns
+    -------
+    _CountData
+    """
+    data = _load(product, selection.error_model)
+    if restrict:
+        data = _restrict(data, *_used(selection))
+    if selection.elut_correction:
+        factor = _elut_factor(product, selection.checked_detectors, selection.checked_pixels, selection.sum_detectors)
+        data = _apply_elut(data, factor)
+
+    livetime_groups = None
+    if selection.livetime_correction:
+        data = _add_livetime(data, product, selection.checked_pixels, ssw_compatible=selection.ssw_compatible)
+        livetime_groups = _livetime_groups(data, selection.detector_indices)
+
+    n_det_spectrogram = None
+    if product.data["counts"].ndim < 4:
+        n_det_spectrogram = _on_indices(product.detector_masks.masks).size
+    data = _select(
+        data,
+        selection.detector_indices,
+        selection.pixel_indices,
+        energy_positions,
+        livetime_groups=livetime_groups,
+        n_detectors=n_det_spectrogram,
+        rcr_aligned=getattr(product, "_rcr_shifted", None),
+        preserve_detector_order=True,
+        shared_adc=not selection.ssw_compatible
+        and (selection.sum_detectors or np.ndim(selection.detector_indices) == 2),
+    )
+    if selection.sum_detectors and data.counts.shape[DETECTOR] > 1:
+        data = data.combine(DETECTOR, [[0, data.counts.shape[DETECTOR] - 1]])
+    return data
+
+
+def subtract_background(data, background):
+    """
+    Subtract a background from data selected with `ScienceData.get_data`.
+
+    The selection of `data` is applied to the background product, so that both hold the same detectors, pixels and
+    energy bins, with the same corrections. As in STIX-GSW's ``stx_convert_pixel_data`` and
+    ``stx_convert_spectrogram``, the livetime corrected background count rate is subtracted from the livetime
+    corrected science count rate, so the background is scaled to the duration of each time bin. The uncertainties
+    are added in quadrature, and negative results are kept.
+
+    For a spectrogram, the background is summed over the detectors and pixels summed on board into the spectrogram.
+
+    Parameters
+    ----------
+    data : SelectedData
+        Science data from `ScienceData.get_data`, with the livetime correction.
+    background : ScienceData
+        Background product, e.g. a STIX background (BKG) file: pixel data (sci-xray-rpd or sci-xray-cpd) with a
+        single time bin, recorded with the same ELUT as the science data, with every detector and pixel of `data`
+        switched on and every energy bin of `data`.
+
+    Returns
+    -------
+    SelectedData
+        `data` with the background subtracted from ``counts`` and its uncertainty added to ``counts_err``.
+
+    Raises
+    ------
+    TypeError
+        If `background` is not a `ScienceData` product.
+    ValueError
+        If `data` is not livetime corrected or holds pixels summed on board, or if the background does not match
+        `data` (see `background`).
+
+    Examples
+    --------
+    >>> from stixpy.product import Product
+    >>> from stixpy.product.sources.science import subtract_background
+    >>> cpd = Product("http://dataarchive.stix.i4ds.net/fits/L1/2024/03/10/SCI/"
+    ...               "solo_L1_stix-sci-xray-cpd_20240310T115906-20240310T121540_V02_2403109216-57290.fits")  # doctest: +SKIP
+    >>> bkg = Product("http://dataarchive.stix.i4ds.net/fits/L1/2024/03/08/SCI/"
+    ...               "solo_L1_stix-sci-xray-cpd_20240308T193915-20240308T203235_V02_2403087339-57240.fits")  # doctest: +SKIP
+    >>> data = subtract_background(cpd.get_data(detector_indices="top24", vtype="cr"), bkg)  # doctest: +SKIP
+    """
+    _bkg_check(data, background)
+
+    selection = _bkg_selection(data.selection)
+    use_all_background = data.selection.ssw_compatible and data.selection.spectrogram
+    edges = np.stack([data.energies["e_low"].to_value(u.keV), data.energies["e_high"].to_value(u.keV)], axis=1)
+    energies = _energy_indices_format(edges * u.keV, background.energies)
+    bkg = _selected_counts(
+        background, selection, _energy_positions(energies, background.energies), restrict=not use_all_background
+    )
+    bkg = SelectedData.from_count_data(_select_times(bkg, None, True), "cr", selection)
+    if bkg.counts.shape[1:] != data.counts.shape[1:]:
+        raise ValueError(f"The background has shape {bkg.counts.shape[1:]} but the data {data.counts.shape[1:]}.")
+
+    # the background as a livetime corrected count rate, normalised as the data are
+    scale = {"c": data.t_norm * data.livefrac, "cr": 1, "dcr": 1 / data.e_norm}[data.vtype]
+    error_scale = scale
+    if data.selection.ssw_compatible and data.background_exposure_rss is not None:
+        error_scale = scale * (data.background_exposure_rss / (data.t_norm * data.livefrac)).to(u.one)
+    variance = data.counts_err**2 + (error_scale * bkg.counts_err) ** 2
+    if data.ssw_spectrogram_variance is not None:
+        _, cross, quadratic = np.moveaxis(data.ssw_spectrogram_variance, -1, 0)
+        rate = bkg.counts.to_value(u.ct / u.s)
+        norm = scale / (data.t_norm * data.livefrac)
+        variance += (quadratic * rate**2 - 2 * cross * rate) * (u.ct * norm) ** 2
+    if data.ssw_spectrogram_bins is not None:
+        rate = bkg.counts.to_value(u.ct / u.s)
+        rate_variance = bkg.counts_err.to_value(u.ct / u.s) ** 2
+        time_variances = []
+        for bins in data.ssw_spectrogram_bins:
+            science_counts, exposure, science_variance, relative = np.moveaxis(bins, -1, 0)
+            residual = science_counts - exposure * rate
+            per_bin = science_variance + exposure**2 * rate_variance + (relative * residual) ** 2
+            # IDL's abs(residual) * f_div(error, residual) is zero at exact cancellation.
+            time_variances.append(np.where(residual == 0, 0, per_bin).sum(axis=0))
+        norm = scale / (data.t_norm * data.livefrac)
+        variance = np.stack(time_variances) * (u.ct * norm) ** 2
+    counts_err = np.sqrt(variance)
+    return data._replace(counts=data.counts - scale * bkg.counts, counts_err=counts_err)
 
 
 class RawPixelData(ScienceData, PixelPlotMixin, TimesSeriesPlotMixin, SpectrogramPlotMixin):

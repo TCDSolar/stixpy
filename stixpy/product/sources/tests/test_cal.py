@@ -1,37 +1,30 @@
-"""
-Tests for :mod:`stixpy.product.sources.cal`.
+"""Tests for CAL products and offline calibration-file selection."""
 
-Unit tests use the local FITS file under ``stixpy/data/`` for the product class.
-The file-selection helper ``find_energy_calibration_file_for_time`` is exercised
-entirely offline: the ``cal_env`` fixture mocks its four collaborators
-(``Fido.search`` / ``Fido.fetch``, ``get_elut``, ``_read_livetime`` and
-``Product``) with simple defaults, and each test overrides only the parts it
-needs. Only the ``@pytest.mark.remote_data`` smoke tests hit the network.
-"""
-
-from types import SimpleNamespace
 from pathlib import Path
-from unittest.mock import MagicMock
+from types import SimpleNamespace
+from unittest.mock import MagicMock, Mock, call
 
 import pytest
+from aiohttp import ClientError
+from parfive import Results
 
 import astropy.units as u
+from astropy.io.fits.verify import VerifyError
 from astropy.time import Time
 
 from sunpy.time import TimeRange
 
 from stixpy.data.test import STIX_CAL_ENERGY
+from stixpy.net.client import StixQueryResponse
 from stixpy.product import Product
 from stixpy.product.sources import cal
 from stixpy.product.sources.cal import (
     CalibrationProduct,
     EnergyCalibration,
+    _normalise,
     _parse_cal_filename,
     find_energy_calibration_file_for_time,
 )
-
-LOCAL_CAL_FITS = STIX_CAL_ENERGY
-
 
 # ---------------------------------------------------------------------------
 # Product class
@@ -39,18 +32,18 @@ LOCAL_CAL_FITS = STIX_CAL_ENERGY
 
 
 def test_energy_calibration_loads_from_local_fits():
-    p = Product(LOCAL_CAL_FITS)
+    p = Product(STIX_CAL_ENERGY)
     assert isinstance(p, EnergyCalibration)
     assert isinstance(p, CalibrationProduct)
 
 
 def test_calibration_product_ob_elut_name():
-    p = Product(LOCAL_CAL_FITS)
+    p = Product(STIX_CAL_ENERGY)
     assert p.ob_elut_name == "elut_table_20241114"
 
 
 def test_calibration_product_time_range():
-    p = Product(LOCAL_CAL_FITS)
+    p = Product(STIX_CAL_ENERGY)
     tr = p.time_range
     assert isinstance(tr, TimeRange)
     # File header gives DATE-BEG / DATE-END spanning ~24 h.
@@ -93,242 +86,181 @@ def test_parse_cal_filename_raises_on_unmatched_name():
 # ---------------------------------------------------------------------------
 
 
-def _make_filename(start: str, end: str, ver: int = 1) -> str:
-    """Build a CAL filename from ISO-stripped timestamps."""
-    return f"solo_CAL_stix-cal-energy_{start}-{end}_V{ver:02d}.fits"
-
-
-class _Rows(list):
-    """``Fido.search(...)["stix"]`` stand-in: row dicts plus the
-    ``filter_for_latest_version`` no-op the helper calls."""
-
-    def filter_for_latest_version(self, *args, **kwargs):
-        pass
-
-
-class _Fetched(list):
-    """``Fido.fetch(...)`` stand-in: the downloaded paths, with no errors."""
-
-    errors = ()
-
-
-def _row(path):
-    """A search-result row mirroring the columns ``STIXClient`` populates."""
-    start, end = _parse_cal_filename(Path(path).name)
-    return {"url": str(path), "Start Time": start, "End Time": end}
+@pytest.fixture
+def cal_candidates():
+    start = Time(["2023-01-01", "2023-01-02"])
+    return StixQueryResponse(
+        {
+            "Start Time": start,
+            "End Time": start + 1 * u.day,
+            "url": ["older.fits", "nearest.fits"],
+            "Instrument": ["STIX", "STIX"],
+            "Level": ["CAL", "CAL"],
+            "DataType": ["CAL", "CAL"],
+            "DataProduct": ["cal-energy", "cal-energy"],
+            "Request ID": ["-", "-"],
+            "Ver": ["V02", "V02"],
+        }
+    )
 
 
 @pytest.fixture
-def cal_env(monkeypatch):
-    """
-    Mock the four collaborators of ``find_energy_calibration_file_for_time`` and
-    return a handle each test tweaks for only what it needs:
-
-    * ``files`` — paths the Fido search "finds".
-    * ``elut_name`` — ELUT entry name returned for every time (default constant).
-    * ``elut_overrides`` — ``{path: name}`` to return a *different* ELUT entry for
-      that file's start time (to simulate an ELUT mismatch).
-    * ``livetime_of`` — ``callable(Path) -> seconds`` (default 50 ks, above the
-      30 ks threshold).
-
-    Recorders ``searches`` / ``fetches`` / ``livetime_reads`` capture calls for
-    count and argument assertions.
-    """
-    env = SimpleNamespace(
-        files=[],
-        elut_name="elut_table_20230101",
-        elut_overrides={},
-        livetime_of=lambda path: 50_000.0,
-        searches=[],
-        fetches=[],
-        livetime_reads=[],
+def cal_mocks(monkeypatch, cal_candidates):
+    """Use real search-result tables; mock only external calls and metadata reads."""
+    mocks = SimpleNamespace(
+        search=Mock(return_value={"stix": cal_candidates}),
+        fetch=Mock(side_effect=lambda rows: Results(rows["url"])),
+        get_elut=Mock(return_value=SimpleNamespace(file="elut_table_20230101.csv")),
+        read_livetime=Mock(return_value=50_000 * u.s),
     )
-
-    def fake_search(*args, **kwargs):
-        env.searches.append((args, kwargs))
-        return {"stix": _Rows(_row(p) for p in env.files)}
-
-    def fake_fetch(query, **kwargs):
-        env.fetches.append(query)
-        return _Fetched(row["url"] for row in query)
-
-    def fake_get_elut(t):
-        t = Time(t)
-        for path, name in env.elut_overrides.items():
-            file_start = _parse_cal_filename(Path(path).name)[0]
-            if abs((t - file_start).sec) < 1e-3:
-                return SimpleNamespace(file=f"{name}.csv")
-        return SimpleNamespace(file=f"{env.elut_name}.csv")
-
-    def fake_read_livetime(url):
-        env.livetime_reads.append(url)
-        return env.livetime_of(Path(url)) * u.s
-
-    monkeypatch.setattr(cal, "Fido", SimpleNamespace(search=fake_search, fetch=fake_fetch))
-    monkeypatch.setattr(cal, "_read_livetime", fake_read_livetime)
-    monkeypatch.setattr("stixpy.calibration.energy.get_elut", fake_get_elut)
-    # The post-download sanity check loads the file; return a non-EnergyCalibration
-    # object so that block (and its warning, not under test here) is skipped.
-    monkeypatch.setattr("stixpy.product.product_factory.Product", lambda path: object())
-    return env
+    monkeypatch.setattr(cal.Fido, "search", mocks.search)
+    monkeypatch.setattr(cal.Fido, "fetch", mocks.fetch)
+    monkeypatch.setattr(cal, "_read_livetime", mocks.read_livetime)
+    monkeypatch.setattr("stixpy.calibration.elut.get_elut", mocks.get_elut)
+    # The recorded-ELUT sanity check is outside these selection tests.
+    monkeypatch.setattr("stixpy.product.product_factory.Product", Mock(return_value=object()))
+    return mocks
 
 
-def test_find_energy_calibration_no_files_raises(monkeypatch):
-    # Empty search result -> the helper raises before touching any other
-    # collaborator, so just mock Fido.search to return no rows.
-    monkeypatch.setattr(cal, "Fido", SimpleNamespace(search=lambda *args, **kwargs: {"stix": []}))
+@pytest.mark.parametrize(
+    "time, lookup, midpoint",
+    [
+        pytest.param(Time("2023-01-02T12:00"), "2023-01-02T12:00", "2023-01-02T12:00", id="scalar"),
+        pytest.param(("2023-01-01T23:00", "2023-01-02T01:00"), "2023-01-01T23:00", "2023-01-02", id="tuple"),
+        pytest.param([Time("2023-01-01T23:00"), Time("2023-01-02T01:00")], "2023-01-01T23:00", "2023-01-02", id="list"),
+        pytest.param(Time(["2023-01-01T23:00", "2023-01-02T01:00"]), "2023-01-01T23:00", "2023-01-02", id="time-array"),
+        pytest.param(
+            TimeRange("2023-01-01T23:00", "2023-01-02T01:00"), "2023-01-01T23:00", "2023-01-02", id="time-range"
+        ),
+    ],
+)
+def test_normalise_time(time, lookup, midpoint):
+    t_lookup, t_mid = _normalise(time)
+    assert t_lookup.isclose(Time(lookup))
+    assert t_mid.isclose(Time(midpoint))
+
+
+def test_find_energy_calibration_no_files_raises(cal_mocks):
+    cal_mocks.search.return_value = {"stix": []}
     with pytest.raises(ValueError, match="No calibration files found"):
-        find_energy_calibration_file_for_time(Time("2023-01-02T12:00:00"))
+        find_energy_calibration_file_for_time(Time("2023-01-02T12:00"))
+    cal_mocks.fetch.assert_not_called()
 
 
-def test_find_energy_calibration_no_elut_match_raises(cal_env):
-    # get_elut returns a different entry for the file's start time vs the flare
-    # time, so the strategy drops the candidate.
-    path = Path(_make_filename("20230101T000000", "20230102T000000"))
-    cal_env.files = [path]
-    cal_env.elut_overrides = {path: "elut_table_20990101"}
+def test_find_energy_calibration_no_elut_match_raises(cal_mocks):
+    # First lookup is for the flare; both candidates use a different ELUT.
+    cal_mocks.get_elut.side_effect = [
+        SimpleNamespace(file=name) for name in ["active.csv", "different.csv", "different.csv"]
+    ]
     with pytest.raises(ValueError, match="ELUT mismatch"):
-        find_energy_calibration_file_for_time(Time("2023-01-01T12:00:00"))
+        find_energy_calibration_file_for_time(Time("2023-01-02T12:00"))
+    cal_mocks.read_livetime.assert_not_called()
+    cal_mocks.fetch.assert_not_called()
 
 
-def test_find_energy_calibration_no_long_enough_files_raises(cal_env):
-    # Only a 1-hour file — below the minimum duration.
-    cal_env.files = [Path(_make_filename("20230101T000000", "20230101T010000"))]
+def test_find_energy_calibration_no_long_enough_files_raises(cal_mocks, cal_candidates):
+    cal_candidates["End Time"] = cal_candidates["Start Time"] + 1 * u.h
     with pytest.raises(ValueError, match="duration"):
-        find_energy_calibration_file_for_time(Time("2023-01-01T12:00:00"))
+        find_energy_calibration_file_for_time(Time("2023-01-02T12:00"))
+    cal_mocks.read_livetime.assert_not_called()
+    cal_mocks.fetch.assert_not_called()
 
 
-def test_find_energy_calibration_picks_closest_mid_time(cal_env):
-    cal_env.files = [
-        Path(_make_filename("20230101T000000", "20230102T000000")),  # mid 12:00 day 1
-        Path(_make_filename("20230102T000000", "20230103T000000")),  # mid 12:00 day 2
-        Path(_make_filename("20230103T000000", "20230104T000000")),  # mid 12:00 day 3
-    ]
-    result = find_energy_calibration_file_for_time(Time("2023-01-02T13:00:00"))
-    assert result == cal_env.files[1]
+def test_find_energy_calibration_picks_closest_mid_time(cal_mocks):
+    result = find_energy_calibration_file_for_time(Time("2023-01-02T13:00"))
+    assert result == Path("nearest.fits")
+    cal_mocks.fetch.assert_called_once()
+    assert list(cal_mocks.fetch.call_args.args[0]["url"]) == ["nearest.fits"]
 
 
-def test_find_energy_calibration_accepts_scalar_time(cal_env):
-    cal_env.files = [Path(_make_filename("20230101T000000", "20230102T000000"))]
-    result = find_energy_calibration_file_for_time(Time("2023-01-01T12:00:00"))
-    assert result == cal_env.files[0]
-
-
-def test_find_energy_calibration_accepts_time_range(cal_env):
-    # Two equally eligible files; the range mid-time breaks the tie towards the
-    # file whose mid is closest to the flare midpoint.
-    cal_env.files = [
-        Path(_make_filename("20230101T000000", "20230102T000000")),  # cal mid 12:00 day 1
-        Path(_make_filename("20230102T000000", "20230103T000000")),  # cal mid 12:00 day 2
-    ]
-    # Flare range mid = 2023-01-02T01:00:00 → closer to day-2 cal.
-    flare = [Time("2023-01-02T00:30:00"), Time("2023-01-02T01:30:00")]
-    result = find_energy_calibration_file_for_time(flare)
-    assert result == cal_env.files[1]
-
-
-def test_find_energy_calibration_range_uses_start_for_lookup(cal_env):
-    # A range crossing midnight: the lookup uses the range start's day.
-    cal_env.files = [Path(_make_filename("20230101T000000", "20230102T000000"))]
-    flare = [Time("2023-01-01T23:00:00"), Time("2023-01-02T01:00:00")]
-    result = find_energy_calibration_file_for_time(flare)
-    assert result == cal_env.files[0]
-
-
-# ---------------------------------------------------------------------------
-# LIVETIME walk + extended-window tests
-# ---------------------------------------------------------------------------
-
-
-def test_find_energy_calibration_livetime_pass_top_candidate(cal_env):
-    """Top-ranked candidate has plenty of LIVETIME -> returned immediately, with
-    only one Fido.fetch and one LIVETIME read."""
-    cal_env.files = [
-        Path(_make_filename("20230101T000000", "20230102T000000")),
-        Path(_make_filename("20230102T000000", "20230103T000000")),
-    ]
-    # Flare mid = noon Jan 2 → closest to files[1] (mid Jan 2 noon).
-    result = find_energy_calibration_file_for_time(Time("2023-01-02T12:00:00"))
-    assert result == cal_env.files[1]
-    assert len(cal_env.fetches) == 1  # only the winner downloaded
-    assert len(cal_env.livetime_reads) == 1  # only the winner's header peeked
-
-
-def test_find_energy_calibration_livetime_walks_back_on_fail(cal_env):
-    """Top-ranked candidate fails LIVETIME, next-ranked passes."""
-    cal_env.files = [
-        Path(_make_filename("20230101T000000", "20230102T000000")),  # mid Jan 1 noon
-        Path(_make_filename("20230102T000000", "20230103T000000")),  # mid Jan 2 noon
-    ]
-    # Closest to noon Jan 2 = files[1]. Make it fail; files[0] passes.
-    lifetimes = {cal_env.files[1]: 1_000.0, cal_env.files[0]: 50_000.0}
-    cal_env.livetime_of = lambda path: lifetimes[path]
-    result = find_energy_calibration_file_for_time(Time("2023-01-02T13:00:00"))
-    assert result == cal_env.files[0]
-
-
-def test_find_energy_calibration_livetime_all_fail_raises(cal_env):
-    cal_env.files = [
-        Path(_make_filename("20230101T000000", "20230102T000000")),
-        Path(_make_filename("20230102T000000", "20230103T000000")),
-    ]
-    cal_env.livetime_of = lambda path: 100.0  # 100 s << 30 ks default
+def test_find_energy_calibration_with_real_elut_lookup(monkeypatch, cal_candidates):
+    monkeypatch.setattr(cal.Fido, "search", Mock(return_value={"stix": cal_candidates}))
+    read_livetime = Mock(return_value=0 * u.s)
+    monkeypatch.setattr(cal, "_read_livetime", read_livetime)
     with pytest.raises(ValueError, match="LIVETIME threshold"):
-        find_energy_calibration_file_for_time(Time("2023-01-02T12:00:00"))
+        find_energy_calibration_file_for_time(Time("2023-01-02T13:00"))
+    assert read_livetime.call_args_list == [call("nearest.fits"), call("older.fits")]
 
 
-def test_find_energy_calibration_livetime_custom_threshold(cal_env):
-    """min_livetime override rejects an otherwise-default-passing file."""
-    cal_env.files = [Path(_make_filename("20230101T000000", "20230102T000000"))]
-    cal_env.livetime_of = lambda path: 40_000.0  # passes the 30 ks default
-    # Bump the bar above 40 ks → no candidates remain.
+def test_find_energy_calibration_range_uses_start_for_elut_and_midpoint_for_ranking(cal_mocks):
+    flare = TimeRange("2023-01-01T23:00", "2023-01-03T03:00")
+    result = find_energy_calibration_file_for_time(flare)
+    assert result == Path("nearest.fits")
+    assert cal_mocks.get_elut.call_args_list[0] == call(flare.start.datetime)
+
+
+@pytest.mark.parametrize(
+    "livetimes, expected, reads",
+    [
+        pytest.param([50_000], "nearest.fits", ["nearest.fits"], id="nearest-passes"),
+        pytest.param([1_000, 50_000], "older.fits", ["nearest.fits", "older.fits"], id="fallback-passes"),
+        pytest.param([100, 100], None, ["nearest.fits", "older.fits"], id="all-fail"),
+    ],
+)
+def test_find_energy_calibration_livetime_selection(cal_mocks, livetimes, expected, reads):
+    cal_mocks.read_livetime.side_effect = [value * u.s for value in livetimes]
+    time = Time("2023-01-02T13:00")
+    if expected is None:
+        with pytest.raises(ValueError, match="LIVETIME threshold"):
+            find_energy_calibration_file_for_time(time)
+        cal_mocks.fetch.assert_not_called()
+    else:
+        assert find_energy_calibration_file_for_time(time) == Path(expected)
+        cal_mocks.fetch.assert_called_once()
+        assert list(cal_mocks.fetch.call_args.args[0]["url"]) == [expected]
+    assert cal_mocks.read_livetime.call_args_list == [call(url) for url in reads]
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        OSError("Could not read file"),
+        ClientError("HTTP request failed"),
+        ValueError("Range requests unsupported"),
+        KeyError("LIVETIME"),
+        VerifyError("Invalid FITS header"),
+    ],
+    ids=["file", "network", "range", "missing-keyword", "invalid-header"],
+)
+def test_find_energy_calibration_skips_unreadable_candidate(cal_mocks, error, caplog):
+    cal_mocks.read_livetime.side_effect = [error, 50_000 * u.s]
+    assert find_energy_calibration_file_for_time(Time("2023-01-02T13:00")) == Path("older.fits")
+    assert cal_mocks.read_livetime.call_args_list == [call("nearest.fits"), call("older.fits")]
+    cal_mocks.fetch.assert_called_once()
+    assert list(cal_mocks.fetch.call_args.args[0]["url"]) == ["older.fits"]
+    assert "Could not read LIVETIME from nearest.fits" in caplog.text
+
+
+def test_find_energy_calibration_propagates_unexpected_read_error(cal_mocks):
+    cal_mocks.read_livetime.side_effect = [RuntimeError("Unexpected bug"), 50_000 * u.s]
+    with pytest.raises(RuntimeError, match="Unexpected bug"):
+        find_energy_calibration_file_for_time(Time("2023-01-02T13:00"))
+    cal_mocks.read_livetime.assert_called_once_with("nearest.fits")
+    cal_mocks.fetch.assert_not_called()
+
+
+def test_find_energy_calibration_livetime_custom_threshold(cal_mocks):
+    cal_mocks.read_livetime.return_value = 40_000 * u.s
     with pytest.raises(ValueError, match="LIVETIME threshold"):
-        find_energy_calibration_file_for_time(Time("2023-01-01T12:00:00"), min_livetime=50_000 * u.s)
+        find_energy_calibration_file_for_time(Time("2023-01-02T12:00"), min_livetime=50_000 * u.s)
+    cal_mocks.fetch.assert_not_called()
 
 
-def test_find_energy_calibration_window_uses_module_defaults(cal_env):
-    """The Fido query window matches the module-level default window."""
-    cal_env.files = [Path(_make_filename("20230101T000000", "20230102T000000"))]
-    find_energy_calibration_file_for_time(Time("2023-01-15T12:00:00"))
-    # The first positional search arg is a.Time(...) with .start / .end.
-    args, _ = cal_env.searches[0]
-    time_attr = args[0]
-    day_midnight = Time("2023-01-15T00:00:00")
-    assert Time(time_attr.start).isclose(day_midnight - cal._DEFAULT_WINDOW_PAST)
-    # Closing bound = day + window_future + 1 day (exclusive).
-    assert Time(time_attr.end).isclose(day_midnight + cal._DEFAULT_WINDOW_FUTURE + 1 * u.day)
-
-
-def test_find_energy_calibration_downloads_only_winner(cal_env):
-    """The LIVETIME walk inspects candidates in rank order and downloads only the
-    winner: top-ranked fails, second-ranked passes -> two header reads, one fetch."""
-    cal_env.files = [
-        Path(_make_filename("20230101T000000", "20230102T000000")),
-        Path(_make_filename("20230102T000000", "20230103T000000")),
-    ]
-    # First-ranked (closest to noon Jan 2) fails, second-ranked passes.
-    lifetimes = {cal_env.files[1]: 100.0, cal_env.files[0]: 50_000.0}
-    cal_env.livetime_of = lambda path: lifetimes[path]
-    find_energy_calibration_file_for_time(Time("2023-01-02T13:00:00"))
-    assert len(cal_env.livetime_reads) == 2  # one per inspected candidate
-    assert len(cal_env.fetches) == 1  # only the winning candidate downloaded
+def test_find_energy_calibration_window_uses_module_defaults(cal_mocks):
+    find_energy_calibration_file_for_time(Time("2023-01-02T12:00"))
+    cal_mocks.search.assert_called_once()
+    time_attr = cal_mocks.search.call_args.args[0]
+    day_midnight = Time("2023-01-02")
+    assert time_attr.start.isclose(day_midnight - cal._DEFAULT_WINDOW_PAST)
+    assert time_attr.end.isclose(day_midnight + cal._DEFAULT_WINDOW_FUTURE + 1 * u.day)
 
 
 def test_read_livetime_uses_fsspec_range_read(monkeypatch):
-    """``_read_livetime`` opens the file with ``use_fsspec=True`` (an HTTP Range
-    read of the header) and returns LIVETIME in seconds."""
-    captured = {}
-
-    def fake_open(url, *args, **kwargs):
-        captured["kwargs"] = kwargs
-        cm = MagicMock()
-        cm.__enter__.return_value = [MagicMock(header={"LIVETIME": 42.0})]
-        return cm
-
-    monkeypatch.setattr(cal.fits, "open", fake_open)
-    livetime = cal._read_livetime("https://example/cal.fits")
-    assert livetime == 42.0 * u.s
-    assert captured["kwargs"].get("use_fsspec") is True
+    open_fits = MagicMock()
+    open_fits.return_value.__enter__.return_value = [SimpleNamespace(header={"LIVETIME": 42.0})]
+    monkeypatch.setattr(cal.fits, "open", open_fits)
+    assert cal._read_livetime("https://example/cal.fits") == 42 * u.s
+    open_fits.assert_called_once_with("https://example/cal.fits", use_fsspec=True, fsspec_kwargs={"block_size": 16384})
 
 
 # ---------------------------------------------------------------------------

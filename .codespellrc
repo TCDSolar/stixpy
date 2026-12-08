@@ -1,18 +1,19 @@
 [codespell]
 skip = *.asdf,*.fits,*.fts,*.header,*.json,*.xsh,*cache*,*egg*,*extern*,.git,.idea,.tox,_build,*truncated,*.svg,.asv_env,.history
 ignore-words-list =
+    afile,
     alog,
+    anc,
+    commutated,
+    livetime,
+    livetimes,
     nd,
     nin,
     observ,
     ot,
-    te,
-    upto,
-    afile,
     precessed,
     process,
-    livetime,
+    te,
     technik,
     thirdparty,
-    commutated,
-    anc
+    upto,

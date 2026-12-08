@@ -15,8 +15,11 @@ import re
 import warnings
 from pathlib import Path
 
+from aiohttp import ClientError
+
 import astropy.units as u
 from astropy.io import fits
+from astropy.io.fits.verify import VerifyError
 from astropy.time import Time
 from astropy.units import Quantity
 
@@ -168,7 +171,7 @@ def find_energy_calibration_file_for_time(
     2. **Metadata-only filtering and ranking** — using ``Start Time`` /
        ``End Time`` (parsed from the filename by
        :meth:`stixpy.net.client.STIXClient.post_search_hook`) and
-       :func:`stixpy.calibration.energy.get_elut`, for every row:
+       :func:`stixpy.calibration.elut.get_elut`, for every row:
 
        * Discard rows whose duration is below 12 hours.
        * Discard rows whose start time maps to a different entry in
@@ -230,10 +233,8 @@ def find_energy_calibration_file_for_time(
         with the ELUT entry the local index resolved for the file's
         start time.
     """
-    # Import locally to avoid a top-level circular import:
-    # stixpy.calibration.energy imports Product, which imports this module
-    # during sources/__init__.py star-import.
-    from stixpy.calibration.energy import get_elut
+    # Import Product locally to avoid a circular import through sources/__init__.py.
+    from stixpy.calibration.elut import get_elut
     from stixpy.product.product_factory import Product
 
     # Coerce numeric inputs to Quantity in sensible units.
@@ -312,9 +313,8 @@ def find_energy_calibration_file_for_time(
         url = str(query["stix"][idx]["url"])
         try:
             livetime = _read_livetime(url)
-        except Exception as exc:
-            # A header read can fail (network blip, range-request not
-            # supported, missing key). Treat as a fail and continue.
+        except (OSError, ClientError, KeyError, ValueError, VerifyError) as exc:
+            # Skip unavailable files and invalid LIVETIME headers.
             logger.warning(f"Could not read LIVETIME from {filename}: {exc}")
             rejected_livetime.append((filename, float("nan")))
             continue
@@ -357,7 +357,8 @@ def find_energy_calibration_file_for_time(
             warnings.warn(
                 f"On-board ELUT in {path.name} is {product.ob_elut_name!r} but "
                 f"stixpy/config/data/elut/elut_index.csv expects "
-                f"{expected_elut_stem!r}; selection may be inconsistent."
+                f"{expected_elut_stem!r}; selection may be inconsistent.",
+                stacklevel=2,
             )
 
     logger.info(f"Selected calibration file: {path.name} (Δmid={distance:.0f} s)")

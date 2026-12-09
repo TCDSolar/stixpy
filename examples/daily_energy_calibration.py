@@ -87,12 +87,22 @@ ax_raw.set(
 # the physical units explicitly instead of using that inverted FITS unit.
 #
 # The two groups are due to the different areas of the small and large pixels.
+# The sources of the specal peak are also annotated
+
 
 adc_centres = 4 * (np.arange(1024) + 0.5) * u.adu
 offset = calibration.data["offset"][0].to(u.adu)
 gain = calibration.data["gain"][0].value * u.keV / u.adu
 energy_centres = (adc_centres - offset[..., np.newaxis]) * gain[..., np.newaxis]
 calibrated_axes = energy_centres.to_value(u.keV).T.reshape(1024, -1)
+
+features = [
+    (30.85, "Ba-133\n31 keV", (0.12, 0.94)),
+    (35.05, "Ba-133\n35 keV", (0.29, 0.86)),
+    (53.5, "Ba-133 +\nTe K$\\alpha$ escape peak\n53-54 keV", (0.44, 0.76)),
+    (58.0, "Cd K$\\alpha$ escape peak\n+ Tungsten fluorescence\n58-59 keV", (0.66, 0.56)),
+    (81.0, "Ba-133\n81 keV", (0.88, 0.82)),
+]
 
 fig_calibrated, ax_calibrated = plt.subplots(figsize=(11, 6), layout="constrained")
 ax_calibrated.plot(calibrated_axes, raw_spectra.value, linewidth=0.5, alpha=0.1, color="blue")
@@ -105,20 +115,6 @@ ax_calibrated.set(
     title=f"Calibrated source spectra: {parent_date.isot[:10]}, all 384 detector/pixel spectra",
 )
 
-###############################################################################
-# Label the spectral features with arrows. The 81 keV photons produce Te and Cd
-# K-alpha escape peaks near 53.6 and 57.9 keV. The former overlaps the Ba-133
-# 53.16 keV line; the latter can overlap tungsten K-alpha fluorescence at
-# 58-59 keV. Label these blends together rather than treating each as one line.
-# Use detector 1, pixel 1 to place the arrow tips on the large-pixel spectra.
-
-features = [
-    (30.85, "Ba-133\n31 keV", (0.12, 0.94)),
-    (35.05, "Ba-133\n35 keV", (0.29, 0.86)),
-    (53.5, "Ba-133 +\nTe K$\\alpha$ escape peak\n53-54 keV", (0.44, 0.76)),
-    (58.0, "Cd K$\\alpha$ escape peak\n+ Tungsten fluorescence\n58-59 keV", (0.66, 0.56)),
-    (81.0, "Ba-133\n81 keV", (0.88, 0.82)),
-]
 for energy, label, position in features:
     height = np.interp(energy, calibrated_axes[:, 0], raw_spectra.value[:, 0])
     ax_calibrated.annotate(
@@ -132,5 +128,3 @@ for energy, label, position in features:
         arrowprops={"arrowstyle": "->", "linewidth": 0.8, "color": "black"},
         bbox={"facecolor": "white", "edgecolor": "none", "alpha": 0.85, "pad": 2},
     )
-
-plt.show()

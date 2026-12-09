@@ -210,9 +210,9 @@ def find_energy_calibration_file_for_time(
         ``LIVETIME`` of ~44 ks. Floats are interpreted as seconds.
     window_past : `~astropy.units.Quantity`, optional
         How far back from ``day(t_lookup)`` the Fido search reaches.
-        Default: ``10 * u.day``. Floats are interpreted as days.
+        Default: ``5* u.day``. Floats are interpreted as days.
     window_future : `~astropy.units.Quantity`, optional
-        How far forward. Default: ``1 * u.day``.
+        How far forward. Default: ``5 * u.day``.
 
     Returns
     -------

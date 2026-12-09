@@ -119,7 +119,7 @@ class ProductFactory(BasicRegistrationFactory):
             if hdul[0].header.get("INSTRUME", "") != "STIX":
                 raise FileError(f"File '{fname}' is not a STIX fits file.")
 
-            data = {"meta": hdul[0].header}
+            data = {"meta": hdul[0].header.copy()}
             for name in ["CONTROL", "DATA", "IDB_VERSIONS", "ENERGIES"]:
                 try:
                     data[name.lower()] = read_qtable(fname, hdu=name, hdul=hdul)

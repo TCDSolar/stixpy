@@ -1,0 +1,1 @@
+Add a gallery example that downloads a daily energy calibration and the original L1 calibration-source file named in its ``PARENT`` header and plots all detector/pixel spectra on their raw and calibrated energy axes, with annotations identifying the Ba-133 lines, Cd/Te escape peaks and tungsten fluorescence.

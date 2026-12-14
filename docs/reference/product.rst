@@ -64,3 +64,15 @@ which inputs match its product.
 .. automodapi:: stixpy.product.sources
     :no-main-docstr:
     :inherited-members:
+
+Daily calibration source spectra
+================================
+
+`~stixpy.product.sources.cal.EnergyCalibration` represents daily CAL energy-calibration
+files. `~stixpy.product.sources.cal.find_energy_calibration_file_for_time` selects and
+downloads a suitable calibration for an observation time. The CAL file's ``PARENT``
+header names the original L1 calibration-source file. See the
+:ref:`sphx_glr_generated_gallery_daily_energy_calibration.py` example for downloading
+both files and plotting all detector/pixel spectra before and after applying their
+individual gains and offsets, with annotations identifying the Ba-133 lines,
+Cd/Te escape peaks and tungsten fluorescence.

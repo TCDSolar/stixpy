@@ -366,6 +366,21 @@ def test_plot_pixels_full_layout(cpd_partial):
     assert_allclose(plotter.counts[0, 11, 8, :].value, cpd_partial.data["counts"][0, 9, 6, :].value)
 
 
+def test_plot_timeseries_full_layout(cpd_partial):
+    # "all" sums the detectors and pixels that are on; the masked ones that are off must not blank the plot
+    stored = cpd_partial.data["counts"].value
+    expected = stored.sum(axis=(1, 2)).T  # one row per energy bin
+
+    axes = cpd_partial.plot_timeseries(vtype="c")[0].axes
+    plotted = np.array([np.ma.filled(line.get_ydata(orig=False), np.nan) for line in axes.lines])
+    assert_allclose(plotted, expected)
+
+    # the synthetic product has a compression error of sqrt(counts), so the variance of each bin is 2 * counts
+    _, _, (bars,) = cpd_partial.plot_timeseries(vtype="c", error_bar=True)
+    lower, upper = np.array(bars.get_segments())[:, :, 1].T
+    assert_allclose((upper - lower) / 2, np.sqrt(2 * expected[-1]))
+
+
 def test_get_data_returns_selected_data(cpd_partial):
     data = cpd_partial.get_data(vtype="c", time_indices=[[0, 1], [2, 2]], **UNCORRECTED)
     assert isinstance(data, SelectedData)

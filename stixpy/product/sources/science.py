@@ -587,8 +587,10 @@ class TimesSeriesPlotMixin:
 
         sum_axes = tuple(axis for axis, summed in ((1, sum_detectors), (2, sum_pixels)) if summed)
         if sum_axes:
-            counts = np.sum(counts, axis=sum_axes, keepdims=True)
-            errors = np.sqrt(np.sum(errors**2, axis=sum_axes, keepdims=True))
+            # get_data masks the detectors and pixels that are off, and np.sum of a masked array is masked wherever
+            # any element is, which would blank the plot; np.nansum skips them, as in plot_spectrogram
+            counts = np.nansum(counts, axis=sum_axes, keepdims=True)
+            errors = np.sqrt(np.nansum(errors**2, axis=sum_axes, keepdims=True))
 
         labels = [f"{el.value} - {eh.value} keV" for el, eh in energies["e_low", "e_high"]]
 

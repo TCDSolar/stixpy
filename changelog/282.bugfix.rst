@@ -1,0 +1,1 @@
+Fix `~stixpy.product.sources.science.TimesSeriesPlotMixin.plot_timeseries` drawing an empty plot for pixel data in which some detectors or pixels are switched off.
